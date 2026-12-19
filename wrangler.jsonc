@@ -2,8 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "personal-site",
   "main": "src/worker.js",
-  "compatibility_date": "2026-01-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_date": "2026-12-19",
   "assets": {
     "directory": "./src/assets",
     "binding": "ASSETS"

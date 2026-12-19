@@ -19,6 +19,10 @@
    exposed as files.
 
    Phase 2 will add: content in D1, the editor, private pages, export.
+
+   Diagnostics (PoC): unhandled errors return the failure message in the
+   response body so production problems are readable via curl. Hardening
+   idea for later: log-only + generic 500 on public paths.
    ===================================================================== */
 
 import { argon2Verify } from "hash-wasm";
@@ -317,31 +321,50 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const p = url.pathname;
+    const isHub = p.startsWith("/hub");
 
-    await ensureSchema(env.DB);
+    try {
+      // --- private hub -------------------------------------------------------
+      // D1 is only needed for the hub — the public site must work even if
+      // the database (or its binding) is broken.
+      if (isHub) {
+        if (!env.DB) {
+          console.error("hub: env.DB binding is missing");
+          return json({ error: "hub is unavailable (database binding missing)" }, 503);
+        }
+        await ensureSchema(env.DB);
 
-    // --- private hub -------------------------------------------------------
-    if (p === "/hub/login" && req.method === "GET") return loginPage();
-    if (p === "/hub/login" && req.method === "POST") return handleLogin(req, env);
+        if (p === "/hub/login" && req.method === "GET") return loginPage();
+        if (p === "/hub/login" && req.method === "POST") return handleLogin(req, env);
 
-    if (p === "/hub/logout" && req.method === "POST") {
-      const token = readSessionCookie(req);
-      if (token) {
-        await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+        if (p === "/hub/logout" && req.method === "POST") {
+          const token = readSessionCookie(req);
+          if (token) {
+            await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+          }
+          const res = Response.redirect(new URL("/", url), 302);
+          res.headers.set("set-cookie", "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
+          return res;
+        }
+
+        const token = await getSessionToken(req, env.DB);
+        if (!token) return Response.redirect(new URL("/hub/login", url), 302);
+        if (p === "/hub" || p === "/hub/") return hubPage();
+        return new Response("Not found", { status: 404 });
       }
-      const res = Response.redirect(new URL("/", url), 302);
-      res.headers.set("set-cookie", "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
-      return res;
-    }
 
-    if (p.startsWith("/hub")) {
-      const token = await getSessionToken(req, env.DB);
-      if (!token) return Response.redirect(new URL("/hub/login", url), 302);
-      if (p === "/hub" || p === "/hub/") return hubPage();
-      return new Response("Not found", { status: 404 });
+      // --- public site ---------------------------------------------------------
+      if (!env.ASSETS) {
+        console.error("public: env.ASSETS binding is missing");
+        return new Response("internal error (assets binding missing)", { status: 500 });
+      }
+      return env.ASSETS.fetch(req);
+    } catch (err) {
+      console.error(`${req.method} ${p} failed:`, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      return isHub
+        ? json({ error: `hub error: ${msg}` }, 500)
+        : new Response(`internal error: ${msg}`, { status: 500 });
     }
-
-    // --- public site ---------------------------------------------------------
-    return env.ASSETS.fetch(req);
   },
 };
