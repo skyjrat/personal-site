@@ -1,5 +1,7 @@
 # Personal Site
 
+**Live:** <https://personal-site.matthewrgamma.workers.dev> (Cloudflare Pages — redeploys automatically on every push to `main`)
+
 A single-page personal website in plain HTML, CSS, and JavaScript — no frameworks, no build step, no dependencies.
 
 ## Run it locally
@@ -25,13 +27,20 @@ Everything lives in [`index.html`](index.html). Look for `<!-- EDIT ME -->` comm
 
 Styling lives in [`css/styles.css`](css/styles.css) — all colors are CSS custom properties at the top of the file, so switching the accent color or palette is a one-line change per theme.
 
-## Make it public
+## Hosting
 
-Once the site looks right, deployment is one of these free options (no code changes needed — point the host at this folder):
+The site is published on **Cloudflare Pages** at <https://personal-site.matthewrgamma.workers.dev>.
 
-- **Cloudflare Pages** — `wrangler pages deploy .`
-- **Netlify** — drag this folder onto app.netlify.com, or `netlify deploy`
-- **GitHub Pages** — push this folder as a repo, enable Pages for it
+The Pages project is connected to the `skyjrat/personal-site` GitHub repo:
+
+- Push to `main` → production deploys automatically (~15s)
+- Push a branch / open a PR → disposable preview URL
+
+To update the live site:
+
+```sh
+git add -A && git commit -m "changes" && git push
+```
 
 ## Notes
 
