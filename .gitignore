@@ -1,0 +1,8 @@
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Local env / dev artifacts
+.env
+node_modules/
+*.log

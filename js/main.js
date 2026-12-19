@@ -1,0 +1,95 @@
+/* =====================================================================
+   Personal site — behavior
+   - Theme toggle (persists to localStorage, follows system otherwise)
+   - Reveal-on-scroll for cards/posts (IntersectionObserver)
+   - Footer year
+   ===================================================================== */
+
+// ------------------------------ theme ------------------------------
+(function () {
+  var root = document.documentElement;
+  var button = document.getElementById("theme-toggle");
+  if (!button) return;
+
+  function current() {
+    return root.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  }
+
+  function syncLabel() {
+    button.setAttribute(
+      "aria-label",
+      current() === "dark" ? "Switch to light theme" : "Switch to dark theme"
+    );
+  }
+
+  button.addEventListener("click", function () {
+    var next = current() === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem("theme", next);
+    } catch (e) {
+      /* private browsing — ignore */
+    }
+    syncLabel();
+  });
+
+  syncLabel();
+
+  // Follow OS theme changes, but only when the user hasn't chosen manually.
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  function followSystem(e) {
+    var saved = null;
+    try {
+      saved = localStorage.getItem("theme");
+    } catch (err) {}
+    if (saved === "light" || saved === "dark") return;
+    root.setAttribute("data-theme", e.matches ? "dark" : "light");
+  }
+  if (mq.addEventListener) mq.addEventListener("change", followSystem);
+  else if (mq.addListener) mq.addListener(followSystem); // older Safari
+})();
+
+// --------------------------- reveal on scroll -----------------------
+(function () {
+  var els = Array.prototype.slice.call(document.querySelectorAll(".reveal"));
+  if (!els.length) return;
+
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce || !("IntersectionObserver" in window)) {
+    els.forEach(function (el) {
+      el.classList.add("in");
+    });
+    return;
+  }
+
+  // Small stagger for sibling elements that reveal together.
+  els.forEach(function (el) {
+    var parent = el.parentElement;
+    if (!parent) return;
+    var siblings = Array.prototype
+      .slice.call(parent.children)
+      .filter(function (c) {
+        return c.classList.contains("reveal");
+      });
+    el.style.transitionDelay = Math.min(siblings.indexOf(el), 5) * 70 + "ms";
+  });
+
+  var io = new IntersectionObserver(
+    function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in");
+          io.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
+  );
+
+  els.forEach(function (el) {
+    io.observe(el);
+  });
+})();
+
+// ------------------------------ footer ------------------------------
+document.getElementById("year").textContent = new Date().getFullYear();
