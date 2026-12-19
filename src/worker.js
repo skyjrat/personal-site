@@ -21,9 +21,7 @@
    Phase 2 will add: content in D1, the editor, private pages, export.
    ===================================================================== */
 
-import hashwasm from "hash-wasm";
-
-const { argon2Verify } = hashwasm;
+import { argon2Verify } from "hash-wasm";
 
 // ---------------------------------------------------------------------------
 // Auth constants
