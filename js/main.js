@@ -49,6 +49,33 @@
   else if (mq.addListener) mq.addListener(followSystem); // older Safari
 })();
 
+// ------------------------------ posts ------------------------------
+(function () {
+  var list = document.getElementById("post-list");
+  var posts = window.POSTS || [];
+  if (!list || !posts.length) return; // keep the "nothing yet" placeholder
+
+  function span(cls, text) {
+    var s = document.createElement("span");
+    s.className = cls;
+    s.textContent = text; // textContent, never innerHTML — safe to write anything
+    return s;
+  }
+
+  list.innerHTML = "";
+  posts.forEach(function (p) {
+    var li = document.createElement("li");
+    var a = document.createElement("a");
+    a.className = "post reveal";
+    a.href = p.url || "#";
+    if (p.date) a.appendChild(span("post-date", p.date));
+    a.appendChild(span("post-title", p.title));
+    if (p.excerpt) a.appendChild(span("post-excerpt", p.excerpt));
+    li.appendChild(a);
+    list.appendChild(li);
+  });
+})();
+
 // --------------------------- reveal on scroll -----------------------
 (function () {
   var els = Array.prototype.slice.call(document.querySelectorAll(".reveal"));
