@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.dev.jsonc",
+    "db:init": "wrangler d1 execute DB --local --config wrangler.dev.jsonc --command \"CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)\""
+  },
   "devDependencies": {
     "wrangler": "^4.0.0"
   }

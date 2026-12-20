@@ -6,6 +6,7 @@ Thumbs.db
 .env
 node_modules/
 *.log
+.wrangler/
 
 # Local-only wrangler config (fake database id)
 wrangler.dev.jsonc
