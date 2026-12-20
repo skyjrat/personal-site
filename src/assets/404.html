@@ -51,5 +51,19 @@
       </div>
     </div>
   </main>
+
+  <script>
+    // Same pixel as the main page — 404s are recorded too, so the dashboard
+    // doubles as a "people are looking for X" signal.
+    (function () {
+      try {
+        fetch("/track", {
+          method: "POST",
+          body: JSON.stringify({ p: location.pathname, r: document.referrer || "" }),
+          keepalive: true,
+        });
+      } catch (e) {}
+    })();
+  </script>
 </body>
 </html>

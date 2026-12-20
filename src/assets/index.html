@@ -124,5 +124,21 @@
       <a href="#top">Back to top ↑</a>
     </div>
   </footer>
+
+  <script>
+    // Privacy-friendly analytics: one same-origin POST per page load.
+    // No cookies, no fingerprinting, no third parties. The server side is
+    // /track in src/worker.js; it stores only the path, day, country code,
+    // and a coarse referrer bucket.
+    (function () {
+      try {
+        fetch("/track", {
+          method: "POST",
+          body: JSON.stringify({ p: location.pathname, r: document.referrer || "" }),
+          keepalive: true,
+        });
+      } catch (e) {}
+    })();
+  </script>
 </body>
 </html>

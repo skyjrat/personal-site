@@ -5,9 +5,10 @@
      /            → public site (static assets: current design)
      /css, /js…   → static assets
      (unknown)    → styled 404 page (asset, via not_found_handling)
-     /hub         → private hub (session required) — blank page for now
+     /hub         → private hub (session required) — analytics dashboard
      /hub/login   → password login (public form, rate-limited)
      /hub/logout  → ends the session
+     /track       → privacy-friendly view tracking (public pixel, flood-valved)
 
    `run_worker_first` routes *all* requests through this Worker first so it
    can attach security headers to public responses too (see
@@ -25,7 +26,7 @@
    private content (currently just this page) is produced by code, not
    exposed as files.
 
-   Phase 2 will add: analytics dashboard, the editor, private pages, export.
+   Next phases: the editor, private pages, export.
    ===================================================================== */
 
 // ---------------------------------------------------------------------------
@@ -59,19 +60,33 @@ const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // …per 15-minute window
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)",
+  // Analytics. Deliberately low-PII: no visitor IPs, no user agents, no
+  // cookies — only the path, the timestamp, a coarse country code from the
+  // edge, and a reduced referrer bucket. (raw IP: none; raw referrer: none)
+  "CREATE TABLE IF NOT EXISTS pageviews (path TEXT NOT NULL, ts INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', referrer TEXT NOT NULL DEFAULT 'direct')",
+  "CREATE INDEX IF NOT EXISTS idx_pageviews_ts ON pageviews (ts)",
 ];
 
 let schemaReady = false; // per-isolate flag
 
 async function ensureSchema(db) {
   if (schemaReady) return;
-  try {
-    await db.prepare("SELECT 1 FROM sessions LIMIT 1").run();
-    schemaReady = true;
-  } catch {
-    await db.batch(SCHEMA);
-    schemaReady = true;
+  // Probe every table, not just the first one: a production database created
+  // before a later table existed would otherwise skip the (idempotent) batch
+  // and fail on first use of the new table.
+  for (const probe of [
+    "SELECT 1 FROM sessions LIMIT 1",
+    "SELECT 1 FROM login_attempts LIMIT 1",
+    "SELECT 1 FROM pageviews LIMIT 1",
+  ]) {
+    try {
+      await db.prepare(probe).run();
+    } catch {
+      await db.batch(SCHEMA); // all statements are IF NOT EXISTS
+      break;
+    }
   }
+  schemaReady = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +257,158 @@ function withSecurityHeaders(res) {
 }
 
 // ---------------------------------------------------------------------------
+// Analytics — /track and the hub dashboard
+// ---------------------------------------------------------------------------
+
+// Flood valve for /track — in-memory, per-isolate (isolates are ephemeral,
+// so this is a crude but cheap bound on a chatty client or a loud bot;
+// it is a quota protector, not a security boundary). Passing it still costs
+// one D1 write per view.
+const TRACK_LIMIT = 200; // per IP…
+const TRACK_WINDOW_MS = 10 * 60 * 1000; // …per 10-minute window
+const TRACK_MAP_CAP = 4000; // entries before a full (crude) eviction
+
+const trackBuckets = new Map(); // ip -> { n, resetAt }
+
+function trackAllowed(ip) {
+  const now = Date.now();
+  if (trackBuckets.size > TRACK_MAP_CAP) trackBuckets.clear();
+  let b = trackBuckets.get(ip);
+  if (!b || b.resetAt < now) {
+    b = { n: 0, resetAt: now + TRACK_WINDOW_MS };
+    trackBuckets.set(ip, b);
+  }
+  b.n += 1;
+  return b.n <= TRACK_LIMIT;
+}
+
+// Reduce a raw referrer URL to a small stable bucket — the only referrer
+// data we persist. Raw referrers can contain PII in query strings, so the
+// full URL is discarded after bucketing.
+function bucketReferrer(raw, ownHost) {
+  if (!raw) return "direct";
+  let host;
+  try {
+    host = new URL(raw).hostname.replace(/^www\./, "");
+  } catch {
+    return "other";
+  }
+  if (!host || host === ownHost) return "this site";
+  const ends = (suffix) => host === suffix || host.endsWith("." + suffix);
+  if (ends("github.com") || ends("github.io")) return "github";
+  if (ends("x.com") || ends("twitter.com")) return "x / twitter";
+  if (host === "news.ycombinator.com") return "hacker news";
+  if (ends("reddit.com")) return "reddit";
+  if (ends("mastodon.social") || host.includes("mastodon")) return "mastodon";
+  if (ends("linkedin.com")) return "linkedin";
+  if (
+    ends("google.com") ||
+    ends("google.co.uk") ||
+    ends("bing.com") ||
+    ends("duckduckgo.com") ||
+    ends("baidu.com") ||
+    ends("yandex.com")
+  )
+    return "search";
+  return "other";
+}
+
+async function handleTrack(req, env) {
+  if (req.method !== "POST") {
+    return new Response("Method not allowed", {
+      status: 405,
+      headers: { allow: "POST" },
+    });
+  }
+
+  // The pixel must never fail or leak: 204 in every case, errors only in logs.
+  try {
+    if (!env.DB) return new Response(null, { status: 204 });
+
+    const ip = clientIp(req);
+    if (!trackAllowed(ip)) return new Response(null, { status: 204 }); // swallow floods quietly
+
+    // Public pages can track before anyone has ever visited /hub, so make
+    // sure the table exists here too (per-isolate probe; batch is idempotent).
+    await ensureSchema(env.DB);
+
+    let path = "/";
+    let referrer = "";
+    try {
+      const body = await req.json();
+      if (typeof body?.p === "string") path = body.p;
+      if (typeof body?.r === "string") referrer = body.r;
+    } catch {
+      // malformed body — record what we can
+    }
+    if (path.length > 200 || !path.startsWith("/")) path = "/";
+    if (referrer.length > 300) referrer = referrer.slice(0, 300);
+
+    await env.DB
+      .prepare("INSERT INTO pageviews (path, ts, country, referrer) VALUES (?, ?, ?, ?)")
+      .bind(path, Date.now(), req.headers.get("CF-IPCountry") || "-", bucketReferrer(referrer, new URL(req.url).hostname))
+      .run();
+  } catch (err) {
+    console.error("track failed:", err);
+  }
+  return new Response(null, { status: 204 });
+}
+
+// Dashboard queries. All read-only; volumes on a personal site are tiny.
+async function fetchStats(db, rangeParam) {
+  const rangeDays = [7, 28, 365].includes(Number(rangeParam)) ? Number(rangeParam) : 28;
+  const since = Date.now() - rangeDays * 86400000;
+
+  const daily = (await db
+    .prepare("SELECT date(ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d")
+    .bind(since)
+    .all()).results;
+  const total = (await db
+    .prepare("SELECT COUNT(*) AS n FROM pageviews WHERE ts >= ?")
+    .bind(since)
+    .first())?.n ?? 0;
+  const distinct = (await db
+    .prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT path FROM pageviews WHERE ts >= ?)")
+    .bind(since)
+    .first())?.n ?? 0;
+  const topPaths = (await db
+    .prepare("SELECT path, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY path ORDER BY n DESC, path ASC LIMIT 8")
+    .bind(since)
+    .all()).results;
+  const referrers = (await db
+    .prepare("SELECT referrer, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY referrer ORDER BY n DESC LIMIT 6")
+    .bind(since)
+    .all()).results;
+  const countries = (await db
+    .prepare("SELECT country, COUNT(*) AS n FROM pageviews WHERE ts >= ? AND country != '-' GROUP BY country ORDER BY n DESC LIMIT 6")
+    .bind(since)
+    .all()).results;
+  const allTime =
+    (await db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM pageviews").first()) ?? {
+      n: 0,
+      first: null,
+    };
+
+  return { rangeDays, daily, total, distinct, topPaths, referrers, countries, allTime };
+}
+
+// Fill in zero-view days so the chart spans the whole range (UTC days).
+function buildSeries(daily, rangeDays) {
+  const byDay = new Map(daily.map((r) => [r.d, Number(r.n)]));
+  const days = [];
+  const now = Date.now();
+  for (let i = rangeDays - 1; i >= 0; i--) {
+    const key = new Date(now - i * 86400000).toISOString().slice(0, 10);
+    days.push({ d: key, n: byDay.get(key) || 0 });
+  }
+  return days;
+}
+
+function fmtDay(ts) {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
 
@@ -313,7 +480,53 @@ function loginPage(error) {
   );
 }
 
-function hubPage() {
+function hubPage(s) {
+  const series = buildSeries(s.daily, s.rangeDays);
+  const maxDay = Math.max(1, ...series.map((d) => d.n));
+  const rangeLabel = s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
+  const plural = (n) => (n === 1 ? "" : "s");
+
+  const chart =
+    s.total > 0
+      ? `<div class="chart" role="img" aria-label="Daily views, last ${escapeHtml(rangeLabel)}" style="gap:${s.rangeDays > 90 ? "0px" : "2px"}">` +
+        series
+          .map(
+            (d) =>
+              `<div class="bar" style="height:${Math.max(2, Math.round((d.n / maxDay) * 100))}%" title="${d.d} — ${d.n} view${plural(d.n)}"></div>`
+          )
+          .join("") +
+        `</div>
+      <p class="chart-legend">daily views · ${escapeHtml(rangeLabel)} · days are UTC — hover a bar for details</p>`
+      : `<p class="muted">No views yet. The moment a page load is recorded it will show up here.</p>`;
+
+  const maxPath = Math.max(1, ...s.topPaths.map((r) => Number(r.n)));
+  const topRows = s.topPaths.length
+    ? s.topPaths
+        .map((r) => {
+          const n = Number(r.n);
+          return `<div class="top-row">
+      <span class="count">${n} view${plural(n)}</span>
+      <div class="top-main">
+        <span class="path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</span>
+        <div class="topbar"><span style="width:${Math.max(2, Math.round((n / maxPath) * 100))}%"></span></div>
+      </div>
+    </div>`;
+        })
+        .join("")
+    : `<p class="muted">Nothing yet.</p>`;
+
+  const chips = (rows, label) =>
+    rows.length
+      ? `<div class="tags">` +
+        rows
+          .map((r) => `<span class="tag">${escapeHtml(label === "referrer" ? r.referrer : r.country)} · ${r.n}</span>`)
+          .join("") +
+        `</div>`
+      : `<p class="muted">Nothing recorded yet.</p>`;
+
+  const rangeLink = (r, label) =>
+    `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/hub?range=${r}">${label}</a>`;
+
   return html(
     PAGE_SHELL(
       "skyjrat — hub",
@@ -334,10 +547,48 @@ function hubPage() {
   </nav>
 </header>
 <main id="main" class="hub-page">
-  <section class="section" style="min-height: 55vh">
+  <section class="section">
     <div class="container">
       <h1 class="hero-h1">hub<span class="accent-dot">.</span></h1>
-      <p class="muted">This is your private space. It's a blank page for now — the editor and your personal pages land here in the next phase.</p>
+      <p class="muted">A private view of the public site. Each page load sends one same-origin request — the path, the day, a country code, and a coarse referrer bucket. No cookies, no visitor IPs, no third parties.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <h2 class="section-title">Traffic</h2>
+        <div class="range-links" role="group" aria-label="Time range">${rangeLink(7, "7d")}${rangeLink(28, "28d")}${rangeLink(365, "1y")}</div>
+      </div>
+      <div class="card-grid stat-grid">
+        <article class="card stat"><span class="stat-num">${s.total}</span><span class="stat-label">views · ${escapeHtml(rangeLabel)}</span></article>
+        <article class="card stat"><span class="stat-num">${s.distinct}</span><span class="stat-label">pages viewed</span></article>
+        <article class="card stat"><span class="stat-num">${s.allTime.n}</span><span class="stat-label">views all-time</span></article>
+        <article class="card stat"><span class="stat-num stat-date">${s.allTime.first ? escapeHtml(fmtDay(s.allTime.first)) : "—"}</span><span class="stat-label">first view</span></article>
+      </div>
+      ${chart}
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <h2 class="section-title">Top pages</h2>
+      ${topRows}
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <h2 class="section-title">Where it comes from</h2>
+      <h3 class="mini-head">Referrers</h3>
+      ${chips(s.referrers, "referrer")}
+      <h3 class="mini-head">Countries</h3>
+      ${chips(s.countries, "country")}
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
       <div class="hero-actions">
         <a class="btn btn-ghost" href="/">back to the site</a>
         <button class="btn btn-primary" id="logout" type="button">log out</button>
@@ -454,7 +705,10 @@ async function handleHub(req, url, env) {
 
   const token = await getSessionToken(req, env.DB);
   if (!token) return Response.redirect(new URL("/hub/login", url), 302);
-  if (p === "/hub" || p === "/hub/") return hubPage();
+  if (p === "/hub" || p === "/hub/") {
+    const stats = await fetchStats(env.DB, url.searchParams.get("range"));
+    return hubPage(stats);
+  }
   return new Response("Not found", { status: 404 });
 }
 
@@ -472,6 +726,8 @@ export default {
     try {
       if (isHub) {
         res = await handleHub(req, url, env);
+      } else if (p === "/track") {
+        res = await handleTrack(req, env);
       } else if (!env.ASSETS) {
         console.error("public: env.ASSETS binding is missing");
         res = new Response("internal error (assets binding missing)", { status: 500 });
