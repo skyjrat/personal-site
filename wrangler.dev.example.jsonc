@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "personal-site",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-19",
+  "assets": {
+    "directory": "./src/assets",
+    "binding": "ASSETS",
+    // Mirror the production assets config so headers/404 behave the same locally.
+    "run_worker_first": true,
+    "not_found_handling": "404-page"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "personal-site-content",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "remote": false
+    }
+  ]
+}

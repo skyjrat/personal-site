@@ -22,7 +22,8 @@
      1. PBKDF2-SHA-512 password, checked in the Worker — salt/iterations/
         digest arrive as bindings (PW_*), never shipped to the browser
      2. brute-force rate limiting per trusted edge IP (D1)
-     3. opaque session tokens in D1, HttpOnly+Secure+SameSite=Strict cookie
+     3. SHA-256-hashed session tokens in D1 (raw tokens never stored),
+        HttpOnly+Secure+SameSite=Strict cookie
         with a 30-day expiry
    Everything under /admin is unreachable without a valid session; the
    private content (currently just this page) is produced by code, not
@@ -59,6 +60,8 @@ const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // …per 15-minute window
 // Schema — applied automatically on first request
 // ---------------------------------------------------------------------------
 
+// sessions.token stores the SHA-256 hash of the cookie's raw token —
+// the raw token is only ever held by the browser, never in D1.
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)",
@@ -79,14 +82,18 @@ async function ensureSchema(db) {
   // /admin request — including login. Every statement is IF NOT EXISTS, so a
   // healthy database pays a handful of cheap no-ops on the first request of
   // each cold isolate.
+  let ok = true;
   for (const stmt of SCHEMA) {
     try {
       await db.prepare(stmt).run();
     } catch (err) {
+      // Leave schemaReady false so the next request retries — a transient
+      // D1 failure must not disable migrations for the isolate's lifetime.
+      ok = false;
       console.error("schema migration statement failed:", err);
     }
   }
-  schemaReady = true;
+  schemaReady = ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +109,16 @@ function base64url(bytes) {
 
 function randomToken() {
   return base64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+// Session tokens are stored only as SHA-256 hashes, so a database dump
+// alone cannot be replayed as a cookie. The raw token stays client-side.
+async function hashToken(token) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(token)
+  );
+  return base64url(new Uint8Array(digest));
 }
 
 function html(body) {
@@ -154,12 +171,30 @@ function base64urlToBytes(s) {
 }
 
 // Valid auth binding set, or null when the Worker is misconfigured.
+// A malformed binding (bad base64, wrong digest length, absurd iteration
+// count) must fail closed with a 503, never throw into a 500 — and never
+// allow an unbounded PBKDF2 cost before the rate limiter runs.
+const MIN_ITERATIONS = 1000; // below this, a hash is trivially weak
+const MAX_ITERATIONS = 600000; // OWASP-recommended for PBKDF2-SHA-512
+const DIGEST_BYTES = 32; // verifyPassword derives exactly 256 bits
+
 function getAuthConfig(env) {
-  const salt = env.PW_SALT_B64URL;
-  const digest = env.PW_DIGEST_B64URL;
+  const saltStr = env.PW_SALT_B64URL;
+  const digestStr = env.PW_DIGEST_B64URL;
   const iterations = Number(env.PW_ITERATIONS);
-  if (!salt || !digest || !Number.isInteger(iterations) || iterations < 1000) return null;
-  return { salt: base64urlToBytes(salt), iterations, digest: base64urlToBytes(digest) };
+  if (!saltStr || !digestStr) return null;
+  if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) {
+    return null;
+  }
+  let salt, digest;
+  try {
+    salt = base64urlToBytes(saltStr);
+    digest = base64urlToBytes(digestStr);
+  } catch {
+    return null; // invalid base64url — misconfigured, not a server crash
+  }
+  if (salt.length < 16 || salt.length > 64 || digest.length !== DIGEST_BYTES) return null;
+  return { salt, iterations, digest };
 }
 
 // PBKDF2-SHA-512 via WebCrypto. A few ms of CPU at the configured iteration
@@ -179,9 +214,12 @@ async function verifyPassword(password, auth) {
   );
   const digest = new Uint8Array(bits);
   const expected = auth.digest;
-  // Constant-time comparison.
+  // Constant-time comparison over the shared prefix; a length mismatch
+  // already fails, and reading past either array would only add noise.
   let diff = digest.length === expected.length ? 0 : 1;
-  for (let i = 0; i < expected.length; i++) diff |= digest[i] ^ expected[i];
+  for (let i = 0; i < Math.min(digest.length, expected.length); i++) {
+    diff |= digest[i] ^ expected[i];
+  }
   return diff === 0;
 }
 
@@ -194,9 +232,9 @@ async function getSessionToken(req, db) {
   if (!token) return null;
   const row = await db
     .prepare("SELECT token FROM sessions WHERE token = ? AND expires_at > ?")
-    .bind(token, Date.now())
+    .bind(await hashToken(token), Date.now())
     .first();
-  return row ? row.token : null;
+  return row ? row.token : null; // stored hash — callers only test truthiness
 }
 
 async function issueSession(db) {
@@ -204,7 +242,7 @@ async function issueSession(db) {
   const now = Date.now();
   await db
     .prepare("INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)")
-    .bind(token, now, now + SESSION_TTL_SEC * 1000)
+    .bind(await hashToken(token), now, now + SESSION_TTL_SEC * 1000)
     .run();
   await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run(); // prune
   return token;
@@ -329,7 +367,8 @@ async function handleTrack(req, env) {
     if (!trackAllowed(ip)) return new Response(null, { status: 204 }); // swallow floods quietly
 
     // Public pages can track before anyone has ever visited /admin, so make
-    // sure the table exists here too (per-isolate probe; batch is idempotent).
+    // sure the table exists here too (per-isolate probe; statements are
+    // IF NOT EXISTS, so re-running them is a no-op).
     await ensureSchema(env.DB);
 
     let path = "/";
@@ -692,7 +731,10 @@ async function handleAdmin(req, url, env) {
   if (p === "/admin/logout" && req.method === "POST") {
     const token = readSessionCookie(req);
     if (token) {
-      await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+      await env.DB
+        .prepare("DELETE FROM sessions WHERE token = ?")
+        .bind(await hashToken(token))
+        .run();
     }
     return new Response(null, {
       status: 302,

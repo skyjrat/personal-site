@@ -119,4 +119,7 @@
 })();
 
 // ------------------------------ footer ------------------------------
-document.getElementById("year").textContent = new Date().getFullYear();
+// Not every page has a footer (e.g. 404.html) — guard against a missing
+// element so the script never throws on pages without one.
+var yearEl = document.getElementById("year");
+if (yearEl) yearEl.textContent = new Date().getFullYear();

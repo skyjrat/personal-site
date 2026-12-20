@@ -1,0 +1,11 @@
+# Local-dev template — copy to .dev.vars (gitignored) before `npm run dev`.
+#
+# The values below are a throwaway local-only example for the password
+# "local-dev-only-change-me". They are safe to commit because they are
+# useless outside a local D1 simulation — but NEVER copy this file
+# verbatim into production. To use a different local password, regenerate
+# all three values with the node one-liner in README → "Admin panel"
+# (substituting your local password), then paste them here.
+PW_SALT_B64URL=YL_dLwk63iGlvwAIGPpWfQ
+PW_ITERATIONS=3000
+PW_DIGEST_B64URL=bDy_-39DgoIYnT_U25X2crd06qOHq4iTmvHlszNtYBc

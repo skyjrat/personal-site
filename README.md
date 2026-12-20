@@ -25,6 +25,8 @@ git add -A && git commit -m "changes" && git push
 Requires Node 22+ — `nvm use` in this folder picks up the version from `.nvmrc`.
 
 ```sh
+cp wrangler.dev.example.jsonc wrangler.dev.jsonc   # local-only config (gitignored)
+cp .dev.vars.example .dev.vars                     # local-only secrets (gitignored)
 npm ci            # install wrangler
 npm run db:init   # one-time: create the tables in the local D1 simulation
 npm run dev       # start the Worker on http://localhost:8787
@@ -33,13 +35,13 @@ npm run dev       # start the Worker on http://localhost:8787
 Notes:
 
 - Everything works locally, including the admin panel — but against a **local D1 simulation**. The gitignored `wrangler.dev.jsonc` uses a fake database id and `remote: false`, so local dev never touches the production database.
-- The admin panel password for local dev lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. To change it, regenerate the three `PW_*` values (one-liner below) and paste them in.
-- The current miniflare release has a bug in the local D1 `batch()` path (workerd/miniflare version skew), so `db:init` pre-creates the tables; the worker's own auto-migration batch is unreachable in local dev. In production the schema is created automatically on first use.
+- The admin panel password for local dev lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. The example template ships with a local-only password (`local-dev-only-change-me`); to use a different one, regenerate the three `PW_*` values (one-liner below, substituting your local password) and paste them in.
+- The worker auto-creates the schema on first request (individual `IF NOT EXISTS` statements, never `db.batch()` — that path proved flaky in miniflare/workerd), so `db:init` is just a pre-warm; a fresh local database self-initialises on first `/track` or `/admin` hit.
 - Wipe local data anytime with `rm -rf .wrangler/state/v3/d1` and re-run `npm run db:init`.
 
 ## Admin panel
 
-- Login: <https://skyjrat.com/admin/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
+- Login: <https://skyjrat.com/admin/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; the raw token is never stored in D1 (only its SHA-256 hash), so a database dump alone can't be replayed as a cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
 - The password is a PBKDF2-SHA-512 hash delivered as worker **secrets** — `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`. It is never in code and never in git. (History note: the original salt/digest used to be constants in [`src/worker.js`](src/worker.js); this repository is public, so treat that first password as known and rotate it when you set the secrets.)
 - **What the admin panel shows** — an analytics dashboard: daily views over 7/28/365-day ranges (pure CSS bars, no chart library), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a 2-letter country code from the Cloudflare edge, and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. The `/track` endpoint sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) so a loud bot can't burn the D1 write quota.
 
@@ -57,7 +59,7 @@ npx wrangler secret put PW_ITERATIONS
 npx wrangler secret put PW_DIGEST_B64URL
 ```
 
-Existing sessions stay valid until they expire; only new logins use the new password.
+Existing sessions stay valid until they expire; only new logins use the new password. (Sessions created before session tokens were hashed at rest are invalidated by that deploy — a one-time re-login.)
 
 ## Edit the content
 
