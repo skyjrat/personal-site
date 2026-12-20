@@ -593,18 +593,12 @@ html[data-theme="dark"] .auth-error {
   line-height: 1.1;
 }
 
-.hub-page .muted {
+.admin-page .muted {
   max-width: 52ch;
   margin: 0 0 1.5rem;
 }
 
-.nav-links a.hub-link {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.1rem 0.6rem;
-}
-
-/* --------------------------- hub dashboard --------------------------- */
+/* --------------------------- admin dashboard --------------------------- */
 
 .stat-grid {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

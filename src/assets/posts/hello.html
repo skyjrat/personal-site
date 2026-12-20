@@ -43,7 +43,6 @@
           <li><a href="/#projects">Projects</a></li>
           <li><a href="/#writing">Writing</a></li>
           <li><a href="/#find-me">Find me</a></li>
-          <li><a class="hub-link" href="/hub">hub</a></li>
         </ul>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
           <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -67,11 +66,11 @@
           <h1>Hello, and why this site is built by hand</h1>
           <p class="post-date">Dec 2026</p>
 
-          <p>This is post number one on a rebuilt site. Everything you are reading — the pages, the theme, the private hub, even the analytics — is served by one small Cloudflare Worker and a few hundred lines of hand-written HTML, CSS, and JavaScript.</p>
+          <p>This is post number one on a rebuilt site. Everything you are reading — the pages, the theme, the private admin panel, even the analytics — is served by one small Cloudflare Worker and a few hundred lines of hand-written HTML, CSS, and JavaScript.</p>
 
           <p>I keep running into the same problem with personal sites: they rot. A framework gets upgraded, a build script breaks, a dependency quietly pulls in a script nobody asked for. So this rebuild has a different contract — no frameworks, no build step, no dependencies. Every byte is something I could read in an afternoon, and it will still be readable in five years.</p>
 
-          <p>On the public side there is the projects list, this writing section, and the corners of the internet I maintain. Behind the password there is a small hub — for now, a private dashboard that shows where the site gets looked at.</p>
+          <p>On the public side there is the projects list, this writing section, and the corners of the internet I maintain. Behind the password there is a small admin panel — a private dashboard that shows where the site gets looked at.</p>
 
           <p>The analytics are deliberately boring. No cookies, no visitor IPs, no third parties. Each page load sends one same-origin request:</p>
 
@@ -85,7 +84,7 @@
 
           <p>That is enough to answer the only question a personal site really has: did the link actually send anyone here, and what did they open next?</p>
 
-          <p>More of this soon — the projects get real links, and the hub grows.</p>
+          <p>More of this soon — the admin panel grows, and the writing continues.</p>
         </article>
       </div>
     </section>
@@ -94,6 +93,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <p>© <span id="year"></span> skyjrat. Built by hand with plain HTML, CSS &amp; JS.</p>
+      <a href="/admin">admin</a>
       <a href="/#writing">All writing →</a>
     </div>
   </footer>

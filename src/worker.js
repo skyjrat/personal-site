@@ -6,10 +6,11 @@
      /            → public site (static assets: current design)
      /css, /js…   → static assets
      (unknown)    → styled 404 page (asset, via not_found_handling)
-     /hub         → private hub (session required) — analytics dashboard
-     /hub/login   → password login (public form, rate-limited)
-     /hub/logout  → ends the session
-     /track       → privacy-friendly view tracking (public pixel, flood-valved)
+     /admin        → private admin panel (session required) — analytics dashboard
+     /admin/login  → password login (public form, rate-limited)
+     /admin/logout → ends the session
+     /hub          → legacy name — 301-redirects to the matching /admin path
+     /track        → privacy-friendly view tracking (public pixel, flood-valved)
 
    `run_worker_first` routes *all* requests through this Worker first so it
    can attach security headers to public responses too (see
@@ -23,7 +24,7 @@
      2. brute-force rate limiting per trusted edge IP (D1)
      3. opaque session tokens in D1, HttpOnly+Secure+SameSite=Strict cookie
         with a 30-day expiry
-   Everything under /hub is unreachable without a valid session; the
+   Everything under /admin is unreachable without a valid session; the
    private content (currently just this page) is produced by code, not
    exposed as files.
 
@@ -43,7 +44,7 @@
 //
 // Production: Cloudflare secrets (`npx wrangler secret put <name>`).
 // Local dev:  the gitignored .dev.vars file, same names, throwaway password.
-// See README → "Hub administration" for how to change the password.
+// See README → "Admin panel" for how to change the password.
 //
 // History note: the initial salt/digest used to live here as constants;
 // this repository is public, so treat the original password as known and
@@ -75,7 +76,7 @@ async function ensureSchema(db) {
   // Run each statement individually, never via db.batch(): workerd's D1
   // batch() path has been flaky across releases (the same bug the README
   // documents for local miniflare), and one failing batch would 500 every
-  // /hub request — including login. Every statement is IF NOT EXISTS, so a
+  // /admin request — including login. Every statement is IF NOT EXISTS, so a
   // healthy database pays a handful of cheap no-ops on the first request of
   // each cold isolate.
   for (const stmt of SCHEMA) {
@@ -224,7 +225,7 @@ async function isRateLimited(db, ip) {
 }
 
 // ---------------------------------------------------------------------------
-// Security headers — attached to every response (public and hub)
+// Security headers — attached to every response (public and admin panel)
 // ---------------------------------------------------------------------------
 
 // The site makes zero third-party requests, so a narrow 'self' policy is
@@ -233,7 +234,7 @@ async function isRateLimited(db, ip) {
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'", // the hub page uses one inline style
+  "style-src 'self' 'unsafe-inline'", // the admin panel page uses one inline style
   "img-src 'self' data:", // the favicon is a data: URI
   "font-src 'self'",
   "connect-src 'self'", // the login fetch is same-origin
@@ -256,7 +257,7 @@ function withSecurityHeaders(res) {
 }
 
 // ---------------------------------------------------------------------------
-// Analytics — /track and the hub dashboard
+// Analytics — /track and the admin panel dashboard
 // ---------------------------------------------------------------------------
 
 // Flood valve for /track — in-memory, per-isolate (isolates are ephemeral,
@@ -327,7 +328,7 @@ async function handleTrack(req, env) {
     const ip = clientIp(req);
     if (!trackAllowed(ip)) return new Response(null, { status: 204 }); // swallow floods quietly
 
-    // Public pages can track before anyone has ever visited /hub, so make
+    // Public pages can track before anyone has ever visited /admin, so make
     // sure the table exists here too (per-isolate probe; batch is idempotent).
     await ensureSchema(env.DB);
 
@@ -459,13 +460,13 @@ function loginPage(error) {
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     err.textContent = "";
-    fetch("/hub/login", {
+    fetch("/admin/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ password: document.getElementById("pw").value }),
     })
       .then(function (r) {
-        if (r.ok) { location.href = "/hub"; }
+        if (r.ok) { location.href = "/admin"; }
         else
           return r
             .json()
@@ -479,7 +480,7 @@ function loginPage(error) {
   );
 }
 
-function hubPage(s) {
+function adminPage(s) {
   const series = buildSeries(s.daily, s.rangeDays);
   const maxDay = Math.max(1, ...series.map((d) => d.n));
   const rangeLabel = s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
@@ -524,11 +525,11 @@ function hubPage(s) {
       : `<p class="muted">Nothing recorded yet.</p>`;
 
   const rangeLink = (r, label) =>
-    `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/hub?range=${r}">${label}</a>`;
+    `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/admin?range=${r}">${label}</a>`;
 
   return html(
     PAGE_SHELL(
-      "skyjrat — hub",
+      "skyjrat — admin",
       `<header class="site-header">
   <nav class="nav container" aria-label="Primary">
     <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
@@ -545,10 +546,10 @@ function hubPage(s) {
     </div>
   </nav>
 </header>
-<main id="main" class="hub-page">
+<main id="main" class="admin-page">
   <section class="section">
     <div class="container">
-      <h1 class="hero-h1">hub<span class="accent-dot">.</span></h1>
+      <h1 class="hero-h1">admin<span class="accent-dot">.</span></h1>
       <p class="muted">A private view of the public site. Each page load sends one same-origin request — the path, the day, a country code, and a coarse referrer bucket. No cookies, no visitor IPs, no third parties.</p>
     </div>
   </section>
@@ -597,7 +598,7 @@ function hubPage(s) {
 </main>
 <script>
   document.getElementById("logout").addEventListener("click", function () {
-    fetch("/hub/logout", { method: "POST" }).then(function () { location.href = "/"; });
+    fetch("/admin/logout", { method: "POST" }).then(function () { location.href = "/"; });
   });
   var t = document.getElementById("theme-toggle");
   if (t) t.addEventListener("click", function () {
@@ -619,8 +620,8 @@ async function handleLogin(req, env) {
   const auth = getAuthConfig(env);
   if (!auth) {
     // PW_* bindings missing/invalid — fail loudly but say nothing useful.
-    console.error("hub: PW_* bindings missing or invalid — refusing login");
-    return json({ error: "hub is misconfigured" }, 503);
+    console.error("admin: PW_* bindings missing or invalid — refusing login");
+    return json({ error: "admin panel is misconfigured" }, 503);
   }
 
   const ip = clientIp(req);
@@ -664,31 +665,31 @@ async function handleLogin(req, env) {
   return new Response(null, {
     status: 302,
     headers: {
-      location: new URL("/hub", req.url).href,
+      location: new URL("/admin", req.url).href,
       "set-cookie": `sid=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL_SEC}`,
     },
   });
 }
 
 // ---------------------------------------------------------------------------
-// Hub router
+// Admin panel router
 // ---------------------------------------------------------------------------
 
-async function handleHub(req, url, env) {
+async function handleAdmin(req, url, env) {
   const p = url.pathname;
 
   if (!env.DB) {
-    console.error("hub: env.DB binding is missing");
-    return json({ error: "hub is unavailable (database binding missing)" }, 503);
+    console.error("admin: env.DB binding is missing");
+    return json({ error: "admin panel is unavailable (database binding missing)" }, 503);
   }
   await ensureSchema(env.DB);
 
-  if (p === "/hub/login" && req.method === "GET") return loginPage();
+  if (p === "/admin/login" && req.method === "GET") return loginPage();
   // `await` matters: a bare `return promise` inside try/catch does not
   // trigger the catch when the promise rejects.
-  if (p === "/hub/login" && req.method === "POST") return await handleLogin(req, env);
+  if (p === "/admin/login" && req.method === "POST") return await handleLogin(req, env);
 
-  if (p === "/hub/logout" && req.method === "POST") {
+  if (p === "/admin/logout" && req.method === "POST") {
     const token = readSessionCookie(req);
     if (token) {
       await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
@@ -703,10 +704,10 @@ async function handleHub(req, url, env) {
   }
 
   const token = await getSessionToken(req, env.DB);
-  if (!token) return Response.redirect(new URL("/hub/login", url), 302);
-  if (p === "/hub" || p === "/hub/") {
+  if (!token) return Response.redirect(new URL("/admin/login", url), 302);
+  if (p === "/admin" || p === "/admin/") {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
-    return hubPage(stats);
+    return adminPage(stats);
   }
   return new Response("Not found", { status: 404 });
 }
@@ -731,12 +732,23 @@ export default {
     }
 
     const p = url.pathname;
-    const isHub = p.startsWith("/hub");
+
+    // Legacy /hub name: 301 to the matching /admin path (path tail and query
+    // preserved), so old bookmarks and shared dashboard links keep working.
+    if (p === "/hub" || p.startsWith("/hub/")) {
+      const to = new URL("/admin" + p.slice(4), url);
+      to.search = url.search;
+      return withSecurityHeaders(
+        new Response(null, { status: 301, headers: { location: to.toString() } })
+      );
+    }
+
+    const isAdmin = p === "/admin" || p.startsWith("/admin/");
 
     let res;
     try {
-      if (isHub) {
-        res = await handleHub(req, url, env);
+      if (isAdmin) {
+        res = await handleAdmin(req, url, env);
       } else if (p === "/track") {
         res = await handleTrack(req, env);
       } else if (!env.ASSETS) {
@@ -750,7 +762,7 @@ export default {
     } catch (err) {
       // Never echo exception details to clients — log them here.
       console.error(`${req.method} ${p} failed:`, err);
-      res = isHub
+      res = isAdmin
         ? json({ error: "internal error — try again later" }, 500)
         : new Response("Internal error", { status: 500 });
     }
