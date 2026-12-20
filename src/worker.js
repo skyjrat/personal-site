@@ -4,41 +4,50 @@
    One Worker serves everything:
      /            → public site (static assets: current design)
      /css, /js…   → static assets
+     (unknown)    → styled 404 page (asset, via not_found_handling)
      /hub         → private hub (session required) — blank page for now
      /hub/login   → password login (public form, rate-limited)
      /hub/logout  → ends the session
 
+   `run_worker_first` routes *all* requests through this Worker first so it
+   can attach security headers to public responses too (see
+   withSecurityHeaders). Public requests are then forwarded to the static
+   assets binding and never touch D1 — the public site has no database
+   dependency, even if the database binding is missing or broken.
+
    Private area protection (defense layers):
-     1. PBKDF2-SHA-512 password hash (checked in the worker — never stored in
-        the clear, never shipped to the browser)
-     2. brute-force rate limiting per IP (D1)
+     1. PBKDF2-SHA-512 password, checked in the Worker — salt/iterations/
+        digest arrive as bindings (PW_*), never shipped to the browser
+     2. brute-force rate limiting per trusted edge IP (D1)
      3. opaque session tokens in D1, HttpOnly+Secure+SameSite=Strict cookie
         with a 30-day expiry
    Everything under /hub is unreachable without a valid session; the
    private content (currently just this page) is produced by code, not
    exposed as files.
 
-   Phase 2 will add: content in D1, the editor, private pages, export.
-
-   Diagnostics (PoC): unhandled errors return the failure message in the
-   response body so production problems are readable via curl. Hardening
-   idea for later: log-only + generic 500 on public paths.
+   Phase 2 will add: analytics dashboard, the editor, private pages, export.
    ===================================================================== */
 
 // ---------------------------------------------------------------------------
-// Auth constants
+// Auth
 // ---------------------------------------------------------------------------
 
-// Initial hub password, PBKDF2-SHA-512 (3,000 iterations, 16-byte salt,
-// 32-byte digest). Pure WebCrypto — no WASM or dependencies in the bundle.
-// (hash-wasm/argon2id was replaced: its WASM load misbehaved on the deployed
-// runtime and 1101'd every login request.)
-// PoC: changing the password is a code change + deploy. Phase 2 moves this
-// into the database with a change-UI in the hub.
-const PW_SALT_B64URL = "3iDJqbywhbLEi51S8Bm28g";
-const PW_ITERATIONS = 3000;
-const PW_DIGEST_B64URL = "nBUxYLHQAPdHzZtzUbXt1nu0cKDC_ppOGToyGYZ64IQ";
+// The password is NOT in this file. The PBKDF2-SHA-512 salt, iteration
+// count and digest arrive as bindings (pure WebCrypto — no WASM, no
+// dependencies in the bundle):
+//   PW_SALT_B64URL   — base64url-encoded salt (16 bytes)
+//   PW_ITERATIONS    — decimal string, e.g. "3000"
+//   PW_DIGEST_B64URL — base64url-encoded 32-byte digest
+//
+// Production: Cloudflare secrets (`npx wrangler secret put <name>`).
+// Local dev:  the gitignored .dev.vars file, same names, throwaway password.
+// See README → "Hub administration" for how to change the password.
+//
+// History note: the initial salt/digest used to live here as constants;
+// this repository is public, so treat the original password as known and
+// rotate it via the secrets.
 
+const MAX_PASSWORD_LEN = 256; // bounds PBKDF2 CPU cost on the login endpoint
 const SESSION_TTL_SEC = 30 * 24 * 3600; // 30 days
 const MAX_ATTEMPTS = 10; // failed logins allowed per IP…
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // …per 15-minute window
@@ -93,12 +102,17 @@ function json(data, status = 200) {
   });
 }
 
+// The only IP value we trust for rate limiting is CF-Connecting-IP, which
+// the Cloudflare edge sets for every request (and local dev sets to the
+// loopback address — so the limiter behaves the same in wrangler dev).
+// Client-controlled headers (e.g. x-forwarded-for) must NOT be used as a
+// fallback: an attacker could otherwise mint a fresh bucket per request.
+// In an environment that provides no trusted IP, we return an unguessable
+// per-request id so requests can neither share nor spoof a bucket.
 function clientIp(req) {
-  return (
-    req.headers.get("CF-Connecting-IP") ||
-    req.headers.get("x-forwarded-for") ||
-    "unknown"
-  );
+  const ip = req.headers.get("CF-Connecting-IP");
+  if (ip) return ip;
+  return "untrusted:" + randomToken();
 }
 
 function escapeHtml(s) {
@@ -124,9 +138,18 @@ function base64urlToBytes(s) {
   return out;
 }
 
-// PBKDF2-SHA-512 via WebCrypto (no WASM). A few ms of CPU — comfortably
-// inside the per-request CPU budget.
-async function verifyPassword(password) {
+// Valid auth binding set, or null when the Worker is misconfigured.
+function getAuthConfig(env) {
+  const salt = env.PW_SALT_B64URL;
+  const digest = env.PW_DIGEST_B64URL;
+  const iterations = Number(env.PW_ITERATIONS);
+  if (!salt || !digest || !Number.isInteger(iterations) || iterations < 1000) return null;
+  return { salt: base64urlToBytes(salt), iterations, digest: base64urlToBytes(digest) };
+}
+
+// PBKDF2-SHA-512 via WebCrypto. A few ms of CPU at the configured iteration
+// count — comfortably inside the per-request CPU budget.
+async function verifyPassword(password, auth) {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(password),
@@ -135,12 +158,13 @@ async function verifyPassword(password) {
     ["deriveBits"]
   );
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: base64urlToBytes(PW_SALT_B64URL), iterations: PW_ITERATIONS, hash: "SHA-512" },
+    { name: "PBKDF2", salt: auth.salt, iterations: auth.iterations, hash: "SHA-512" },
     key,
     256
   );
   const digest = new Uint8Array(bits);
-  const expected = base64urlToBytes(PW_DIGEST_B64URL);
+  const expected = auth.digest;
+  // Constant-time comparison.
   let diff = digest.length === expected.length ? 0 : 1;
   for (let i = 0; i < expected.length; i++) diff |= digest[i] ^ expected[i];
   return diff === 0;
@@ -183,6 +207,38 @@ async function isRateLimited(db, ip) {
     .bind(ip)
     .first();
   return row ? row.n >= MAX_ATTEMPTS : false;
+}
+
+// ---------------------------------------------------------------------------
+// Security headers — attached to every response (public and hub)
+// ---------------------------------------------------------------------------
+
+// The site makes zero third-party requests, so a narrow 'self' policy is
+// sufficient. Inline scripts (theme pre-paint in <head>, the login form)
+// require 'unsafe-inline'; 'self' assets are everything else.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'", // the hub page uses one inline style
+  "img-src 'self' data:", // the favicon is a data: URI
+  "font-src 'self'",
+  "connect-src 'self'", // the login fetch is same-origin
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
+function withSecurityHeaders(res) {
+  const headers = new Headers(res.headers);
+  headers.set("content-security-policy", CSP);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set(
+    "permissions-policy",
+    "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+  );
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +333,7 @@ function hubPage() {
     </div>
   </nav>
 </header>
-<main id="main">
+<main id="main" class="hub-page">
   <section class="section" style="min-height: 55vh">
     <div class="container">
       <h1 class="hero-h1">hub<span class="accent-dot">.</span></h1>
@@ -310,6 +366,13 @@ function hubPage() {
 // ---------------------------------------------------------------------------
 
 async function handleLogin(req, env) {
+  const auth = getAuthConfig(env);
+  if (!auth) {
+    // PW_* bindings missing/invalid — fail loudly but say nothing useful.
+    console.error("hub: PW_* bindings missing or invalid — refusing login");
+    return json({ error: "hub is misconfigured" }, 503);
+  }
+
   const ip = clientIp(req);
 
   if (await isRateLimited(env.DB, ip)) {
@@ -322,14 +385,17 @@ async function handleLogin(req, env) {
   } catch {
     // malformed body — treat as a failed attempt
   }
+  if (password.length > MAX_PASSWORD_LEN) {
+    password = password.slice(0, MAX_PASSWORD_LEN); // bound PBKDF2 cost
+  }
 
   // Always verify (constant work), even for empty input.
   let ok = false;
   try {
-    ok = await verifyPassword(password);
+    ok = await verifyPassword(password, auth);
   } catch (err) {
     console.error("password check failed:", err);
-    return json({ error: "password check failed" }, 500);
+    return json({ error: "internal error — try again later" }, 500);
   }
 
   if (!ok) {
@@ -355,6 +421,44 @@ async function handleLogin(req, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Hub router
+// ---------------------------------------------------------------------------
+
+async function handleHub(req, url, env) {
+  const p = url.pathname;
+
+  if (!env.DB) {
+    console.error("hub: env.DB binding is missing");
+    return json({ error: "hub is unavailable (database binding missing)" }, 503);
+  }
+  await ensureSchema(env.DB);
+
+  if (p === "/hub/login" && req.method === "GET") return loginPage();
+  // `await` matters: a bare `return promise` inside try/catch does not
+  // trigger the catch when the promise rejects.
+  if (p === "/hub/login" && req.method === "POST") return await handleLogin(req, env);
+
+  if (p === "/hub/logout" && req.method === "POST") {
+    const token = readSessionCookie(req);
+    if (token) {
+      await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: new URL("/", req.url).href,
+        "set-cookie": "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+      },
+    });
+  }
+
+  const token = await getSessionToken(req, env.DB);
+  if (!token) return Response.redirect(new URL("/hub/login", url), 302);
+  if (p === "/hub" || p === "/hub/") return hubPage();
+  return new Response("Not found", { status: 404 });
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
@@ -364,54 +468,26 @@ export default {
     const p = url.pathname;
     const isHub = p.startsWith("/hub");
 
+    let res;
     try {
-      // --- private hub -------------------------------------------------------
-      // D1 is only needed for the hub — the public site must work even if
-      // the database (or its binding) is broken.
       if (isHub) {
-        if (!env.DB) {
-          console.error("hub: env.DB binding is missing");
-          return json({ error: "hub is unavailable (database binding missing)" }, 503);
-        }
-        await ensureSchema(env.DB);
-
-        if (p === "/hub/login" && req.method === "GET") return loginPage();
-        // `await` matters: a bare `return promise` inside try/catch does not
-        // trigger the catch when the promise rejects.
-        if (p === "/hub/login" && req.method === "POST") return await handleLogin(req, env);
-
-        if (p === "/hub/logout" && req.method === "POST") {
-          const token = readSessionCookie(req);
-          if (token) {
-            await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
-          }
-          return new Response(null, {
-            status: 302,
-            headers: {
-              location: new URL("/", req.url).href,
-              "set-cookie": "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
-            },
-          });
-        }
-
-        const token = await getSessionToken(req, env.DB);
-        if (!token) return Response.redirect(new URL("/hub/login", url), 302);
-        if (p === "/hub" || p === "/hub/") return hubPage();
-        return new Response("Not found", { status: 404 });
-      }
-
-      // --- public site ---------------------------------------------------------
-      if (!env.ASSETS) {
+        res = await handleHub(req, url, env);
+      } else if (!env.ASSETS) {
         console.error("public: env.ASSETS binding is missing");
-        return new Response("internal error (assets binding missing)", { status: 500 });
+        res = new Response("internal error (assets binding missing)", { status: 500 });
+      } else {
+        // Public site: straight to the static assets platform. The platform
+        // caches these; the Worker itself does no work beyond forwarding.
+        res = await env.ASSETS.fetch(req);
       }
-      return await env.ASSETS.fetch(req);
     } catch (err) {
+      // Never echo exception details to clients — log them here.
       console.error(`${req.method} ${p} failed:`, err);
-      const msg = err instanceof Error ? err.message : String(err);
-      return isHub
-        ? json({ error: `hub error: ${msg}` }, 500)
-        : new Response(`internal error: ${msg}`, { status: 500 });
+      res = isHub
+        ? json({ error: "internal error — try again later" }, 500)
+        : new Response("Internal error", { status: 500 });
     }
+
+    return withSecurityHeaders(res);
   },
 };

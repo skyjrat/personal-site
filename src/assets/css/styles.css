@@ -15,7 +15,6 @@
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(79, 70, 229, 0.12);
   --chip: #efede6;
   --shadow: 0 1px 2px rgba(32, 29, 25, 0.04), 0 8px 24px rgba(32, 29, 25, 0.05);
   --shadow-lift: 0 2px 4px rgba(32, 29, 25, 0.05), 0 16px 40px rgba(32, 29, 25, 0.09);
@@ -34,7 +33,6 @@ html[data-theme="dark"] {
   --accent: #a5b4fc;
   --accent-hover: #c7d2fe;
   --accent-contrast: #0e1116;
-  --accent-soft: rgba(165, 180, 252, 0.14);
   --chip: #1d2530;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px rgba(0, 0, 0, 0.3);
   --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.4);
@@ -198,10 +196,6 @@ html[data-theme="dark"] .icon-moon { display: none; }
   line-height: 1.05;
   letter-spacing: -0.035em;
   text-wrap: balance;
-}
-
-.hero h1 .accent {
-  color: var(--accent);
 }
 
 .hero-tag {
@@ -544,6 +538,10 @@ html.js .reveal.in {
   margin: 0 0 0.2em;
   font-size: 1.6rem;
   letter-spacing: -0.02em;
+}
+
+.auth-card .muted {
+  margin: 0 0 1rem;
 }
 
 .auth-card input[type="password"] {

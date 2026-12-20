@@ -5,7 +5,14 @@
   "compatibility_date": "2026-12-19",
   "assets": {
     "directory": "./src/assets",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // Every request (including static assets) passes through the Worker so it
+    // can attach security headers (CSP etc.) to public responses too. Public
+    // requests are forwarded to the assets platform and never touch D1; the
+    // per-request Worker cost is a sub-millisecond forward.
+    "run_worker_first": true,
+    // Unknown paths serve the styled src/assets/404.html asset with a 404.
+    "not_found_handling": "404-page"
   },
   "d1_databases": [
     {

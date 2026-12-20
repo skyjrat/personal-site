@@ -6,6 +6,7 @@ A personal website served by one Cloudflare Worker:
 
 - `/` — the public site (plain HTML/CSS/JS static assets, no frameworks, no build step, zero dependencies)
 - `/hub` — a small private hub behind a password (sessions + rate limiting stored in a D1 database)
+- unknown paths — a styled 404 page
 
 ## Deploy
 
@@ -14,6 +15,8 @@ Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which
 ```sh
 git add -A && git commit -m "changes" && git push
 ```
+
+> **One-time prerequisite — password secrets.** The worker reads the hub password's salt/iterations/digest from bindings (`PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`) — see [Hub administration](#hub-administration) for how to generate and set them. Until the three secrets exist, the public site works fine, but new hub logins fail with a 503 (existing sessions are unaffected). Set them **before** pushing the first build that reads these bindings.
 
 ## Run it locally
 
@@ -28,13 +31,30 @@ npm run dev       # start the Worker on http://localhost:8787
 Notes:
 
 - Everything works locally, including the hub — but against a **local D1 simulation**. The gitignored `wrangler.dev.jsonc` uses a fake database id and `remote: false`, so local dev never touches the production database.
+- The hub password for local dev lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. To change it, regenerate the three `PW_*` values (one-liner below) and paste them in.
 - The current miniflare release has a bug in the local D1 `batch()` path (workerd/miniflare version skew), so `db:init` pre-creates the tables; the worker's own auto-migration batch is unreachable in local dev. In production the schema is created automatically on first use.
 - Wipe local data anytime with `rm -rf .wrangler/state/v3/d1` and re-run `npm run db:init`.
 
 ## Hub administration
 
-- Login: <https://personal-site.matthewrgamma.workers.dev/hub/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; brute-force rate limiting is per-IP in D1.
-- The password is stored as a PBKDF2-SHA-512 hash in [`src/worker.js`](src/worker.js) (the `PW_*` constants). To change the password: generate a new digest (e.g. `node -e "console.log(require('crypto').pbkdf2Sync(Buffer.from('NEW-PASSWORD'), salt, 3000, 32, 'sha512').toString('base64url'))"`), replace `PW_DIGEST_B64URL`, push. Phase 2 moves this into the database with a change-UI.
+- Login: <https://personal-site.matthewrgamma.workers.dev/hub/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
+- The password is a PBKDF2-SHA-512 hash delivered as worker **secrets** — `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`. It is never in code and never in git. (History note: the original salt/digest used to be constants in [`src/worker.js`](src/worker.js); this repository is public, so treat that first password as known and rotate it when you set the secrets.)
+
+To change the password — takes effect immediately, no deploy needed:
+
+```sh
+# 1. generate a fresh salt + digest for your new password. Substitute it, and
+#    choose iterations: 3000 on the Workers free plan (10 ms CPU budget),
+#    60000+ on a paid plan. Use the same number in the PBKDF2 call.
+node -e "const c=require('crypto');const s=c.randomBytes(16);const it=3000;console.log('PW_SALT_B64URL=' + s.toString('base64url'));console.log('PW_ITERATIONS=' + it);console.log('PW_DIGEST_B64URL=' + c.pbkdf2Sync(Buffer.from('NEW-PASSWORD'),s,it,32,'sha512').toString('base64url'))"
+
+# 2. update each secret — paste the matching value at the prompt
+npx wrangler secret put PW_SALT_B64URL
+npx wrangler secret put PW_ITERATIONS
+npx wrangler secret put PW_DIGEST_B64URL
+```
+
+Existing sessions stay valid until they expire; only new logins use the new password.
 
 ## Edit the content
 
@@ -45,5 +65,6 @@ Notes:
 ## Notes
 
 - Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.
-- The Worker only runs code for `/hub` requests; public assets are served directly by the platform, so the public site has no database dependency.
+- All requests pass through the Worker (`run_worker_first`) so it can attach security headers (CSP, `nosniff`, frame/permissions policy) to public responses as well as the hub. Public requests are then forwarded to the static-assets platform and **never touch D1** — the public site has no database dependency. The platform serves assets with `max-age=0, must-revalidate`, so the Worker's per-request work is a sub-millisecond forward — negligible at personal-site traffic.
+- Unknown paths serve a styled `404.html` (assets `not_found_handling: "404-page"`).
 - Only system fonts and zero third-party network requests.

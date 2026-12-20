@@ -4,6 +4,7 @@ Thumbs.db
 
 # Local env / dev artifacts
 .env
+.dev.vars
 node_modules/
 *.log
 .wrangler/
