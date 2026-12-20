@@ -14,6 +14,20 @@
     // Unknown paths serve the styled src/assets/404.html asset with a 404.
     "not_found_handling": "404-page"
   },
+  "routes": [
+    // Custom domain: the Worker is the origin for skyjrat.com. Cloudflare
+    // manages the CNAME record and the TLS certificate. The workers.dev URL
+    // keeps working alongside it; bookmarks and og:url use skyjrat.com.
+    // (Flip to false to make skyjrat.com the only entry point.)
+    { "pattern": "skyjrat.com", "custom_domain": true }
+  ],
+  // Keep the workers.dev URL alive alongside the custom domain. Newer
+  // wrangler versions default this to false, which would have silently
+  // disabled it on the first deploy; state the intent explicitly.
+  "workers_dev": true,
+  // No per-version preview URLs for this project; state the intent to keep
+  // deploy output quiet.
+  "preview_urls": false,
   "d1_databases": [
     {
       "binding": "DB",

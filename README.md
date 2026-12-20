@@ -1,6 +1,6 @@
 # Personal Site
 
-**Live:** <https://personal-site.matthewrgamma.workers.dev> — deploys automatically on every push to `main`.
+**Live:** <https://skyjrat.com> (custom domain, worker is the origin; the `workers.dev` URL keeps working too) — deploys automatically on every push to `main`.
 
 A personal website served by one Cloudflare Worker:
 
@@ -39,7 +39,7 @@ Notes:
 
 ## Hub administration
 
-- Login: <https://personal-site.matthewrgamma.workers.dev/hub/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
+- Login: <https://skyjrat.com/hub/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
 - The password is a PBKDF2-SHA-512 hash delivered as worker **secrets** — `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`. It is never in code and never in git. (History note: the original salt/digest used to be constants in [`src/worker.js`](src/worker.js); this repository is public, so treat that first password as known and rotate it when you set the secrets.)
 - **What the hub shows** — an analytics dashboard: daily views over 7/28/365-day ranges (pure CSS bars, no chart library), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a 2-letter country code from the Cloudflare edge, and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. The `/track` endpoint sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) so a loud bot can't burn the D1 write quota.
 
