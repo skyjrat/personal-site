@@ -71,19 +71,17 @@ let schemaReady = false; // per-isolate flag
 
 async function ensureSchema(db) {
   if (schemaReady) return;
-  // Probe every table, not just the first one: a production database created
-  // before a later table existed would otherwise skip the (idempotent) batch
-  // and fail on first use of the new table.
-  for (const probe of [
-    "SELECT 1 FROM sessions LIMIT 1",
-    "SELECT 1 FROM login_attempts LIMIT 1",
-    "SELECT 1 FROM pageviews LIMIT 1",
-  ]) {
+  // Run each statement individually, never via db.batch(): workerd's D1
+  // batch() path has been flaky across releases (the same bug the README
+  // documents for local miniflare), and one failing batch would 500 every
+  // /hub request — including login. Every statement is IF NOT EXISTS, so a
+  // healthy database pays a handful of cheap no-ops on the first request of
+  // each cold isolate.
+  for (const stmt of SCHEMA) {
     try {
-      await db.prepare(probe).run();
-    } catch {
-      await db.batch(SCHEMA); // all statements are IF NOT EXISTS
-      break;
+      await db.prepare(stmt).run();
+    } catch (err) {
+      console.error("schema migration statement failed:", err);
     }
   }
   schemaReady = true;
