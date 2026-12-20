@@ -5,20 +5,40 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Deploys must not overlap: queue pushes instead of cancelling a deploy
+# already in flight (a half-finished wrangler deploy is worse than a wait).
+concurrency:
+  group: personal-site-deploy
+  cancel-in-progress: false
+
+# Least privilege: this job only reads the checkout and deploys via the
+# Cloudflare API token secret; it never needs to write back to the repo.
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Same Node as local dev (see .nvmrc), with npm cache.
+          node-version-file: .nvmrc
+          cache: npm
 
       - run: npm ci
 
+      # A failing test blocks the deploy — steps run in order and the
+      # deploy step is skipped on failure.
+      - run: npm test
+
+      # Via `npm run deploy` (not bare `wrangler deploy`) so the
+      # `predeploy` .DS_Store cleanup runs in CI too.
       - name: Deploy to Cloudflare
-        run: npx wrangler deploy
+        run: npm run deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

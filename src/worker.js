@@ -268,22 +268,45 @@ async function isRateLimited(db, ip) {
 
 // The site makes zero third-party requests, so a narrow 'self' policy is
 // sufficient. Inline scripts (theme pre-paint in <head>, the login form)
-// require 'unsafe-inline'; 'self' assets are everything else.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'", // the admin panel page uses one inline style
-  "img-src 'self' data:", // the favicon is a data: URI
-  "font-src 'self'",
-  "connect-src 'self'", // the login fetch is same-origin
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
+// and static-asset pages are authorised with a fresh per-request nonce
+// instead of 'unsafe-inline' — an injected script would need to know the
+// nonce, which only exists in this response. No page uses inline style
+// attributes or <style> blocks, so style-src stays 'self'.
+function buildCSP(nonce) {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}'`,
+    "style-src 'self'",
+    "img-src 'self' data:", // the favicon is a data: URI
+    "font-src 'self'",
+    "connect-src 'self'", // the login fetch is same-origin
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+}
 
-function withSecurityHeaders(res) {
+// 128-bit random nonce, base64url-encoded (same alphabet as session tokens).
+function nonceForRequest() {
+  return base64url(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+// Stamp `nonce="..."` onto every inline <script> / <style> tag in a static
+// HTML document, leaving external (src=) scripts untouched. Static assets
+// are plain files, so the Worker rewrites them on the way out — the nonce
+// is fresh per response, so a cached copy can never carry a valid one.
+function injectNonce(htmlText, nonce) {
+  const stamp = (tag) =>
+    /\b(src|nonce)=/i.test(tag) ? tag : tag.replace(/>$/, ` nonce="${nonce}">`);
+  return htmlText
+    .replace(/<script\b[^>]*>/gi, stamp)
+    .replace(/<style\b[^>]*>/gi, stamp);
+}
+
+function withSecurityHeaders(res, nonce) {
   const headers = new Headers(res.headers);
-  headers.set("content-security-policy", CSP);
+  headers.set("content-security-policy", buildCSP(nonce));
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
   headers.set("referrer-policy", "strict-origin-when-cross-origin");
@@ -451,7 +474,7 @@ function fmtDay(ts) {
 // Pages
 // ---------------------------------------------------------------------------
 
-const PAGE_SHELL = (title, body) => `<!doctype html>
+const PAGE_SHELL = (title, body, nonce) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -459,7 +482,7 @@ const PAGE_SHELL = (title, body) => `<!doctype html>
   <title>${escapeHtml(title)}</title>
   <meta name="robots" content="noindex, nofollow" />
   <link rel="stylesheet" href="/css/styles.css" />
-  <script>
+  <script nonce="${nonce}">
     (function () {
       var d = document.documentElement;
       d.classList.add("js");
@@ -477,7 +500,7 @@ ${body}
 </body>
 </html>`;
 
-function loginPage(error) {
+function loginPage(error, nonce) {
   return html(
     PAGE_SHELL(
       "skyjrat — sign in",
@@ -493,7 +516,7 @@ function loginPage(error) {
     <p class="auth-back"><a href="/">← back to the site</a></p>
   </div>
 </main>
-<script>
+<script nonce="${nonce}">
   var form = document.getElementById("login-form");
   var err = document.getElementById("err");
   form.addEventListener("submit", function (e) {
@@ -514,12 +537,13 @@ function loginPage(error) {
       })
       .catch(function () { err.textContent = "network error"; });
   });
-</script>`
+</script>`,
+      nonce
     )
   );
 }
 
-function adminPage(s) {
+function adminPage(s, nonce) {
   const series = buildSeries(s.daily, s.rangeDays);
   const maxDay = Math.max(1, ...series.map((d) => d.n));
   const rangeLabel = s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
@@ -527,11 +551,11 @@ function adminPage(s) {
 
   const chart =
     s.total > 0
-      ? `<div class="chart" role="img" aria-label="Daily views, last ${escapeHtml(rangeLabel)}" style="gap:${s.rangeDays > 90 ? "0px" : "2px"}">` +
+      ? `<div class="chart${s.rangeDays > 90 ? " narrow" : ""}" role="img" aria-label="Daily views, last ${escapeHtml(rangeLabel)}">` +
         series
           .map(
             (d) =>
-              `<div class="bar" style="height:${Math.max(2, Math.round((d.n / maxDay) * 100))}%" title="${d.d} — ${d.n} view${plural(d.n)}"></div>`
+              `<div class="bar" data-height="${Math.max(2, Math.round((d.n / maxDay) * 100))}" title="${d.d} — ${d.n} view${plural(d.n)}"></div>`
           )
           .join("") +
         `</div>
@@ -547,7 +571,7 @@ function adminPage(s) {
       <span class="count">${n} view${plural(n)}</span>
       <div class="top-main">
         <span class="path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</span>
-        <div class="topbar"><span style="width:${Math.max(2, Math.round((n / maxPath) * 100))}%"></span></div>
+        <div class="topbar"><span data-width="${Math.max(2, Math.round((n / maxPath) * 100))}"></span></div>
       </div>
     </div>`;
         })
@@ -635,7 +659,16 @@ function adminPage(s) {
     </div>
   </section>
 </main>
-<script>
+<script nonce="${nonce}">
+  // Apply data-height / data-width (chart bars, top-page bars) now that
+  // the markup is in the DOM — keeps inline style= attributes out of the
+  // page so the CSP can stay nonce-only.
+  document.querySelectorAll(".bar[data-height]").forEach(function (el) {
+    el.style.height = el.getAttribute("data-height") + "%";
+  });
+  document.querySelectorAll(".topbar span[data-width]").forEach(function (el) {
+    el.style.width = el.getAttribute("data-width") + "%";
+  });
   document.getElementById("logout").addEventListener("click", function () {
     fetch("/admin/logout", { method: "POST" }).then(function () { location.href = "/"; });
   });
@@ -646,7 +679,8 @@ function adminPage(s) {
     d.setAttribute("data-theme", next);
     try { localStorage.setItem("theme", next); } catch (e) {}
   });
-</script>`
+</script>`,
+      nonce
     )
   );
 }
@@ -714,7 +748,7 @@ async function handleLogin(req, env) {
 // Admin panel router
 // ---------------------------------------------------------------------------
 
-async function handleAdmin(req, url, env) {
+async function handleAdmin(req, url, env, nonce) {
   const p = url.pathname;
 
   if (!env.DB) {
@@ -723,7 +757,7 @@ async function handleAdmin(req, url, env) {
   }
   await ensureSchema(env.DB);
 
-  if (p === "/admin/login" && req.method === "GET") return loginPage();
+  if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce);
   // `await` matters: a bare `return promise` inside try/catch does not
   // trigger the catch when the promise rejects.
   if (p === "/admin/login" && req.method === "POST") return await handleLogin(req, env);
@@ -749,7 +783,7 @@ async function handleAdmin(req, url, env) {
   if (!token) return Response.redirect(new URL("/admin/login", url), 302);
   if (p === "/admin" || p === "/admin/") {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
-    return adminPage(stats);
+    return adminPage(stats, nonce);
   }
   return new Response("Not found", { status: 404 });
 }
@@ -761,6 +795,7 @@ async function handleAdmin(req, url, env) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    const nonce = nonceForRequest(); // fresh per request — see buildCSP()
 
     // www is a redirector, not a host: everything on www.skyjrat.com
     // permanently 301s to the apex, path and query preserved. The apex is
@@ -769,7 +804,8 @@ export default {
     if (url.hostname === "www.skyjrat.com") {
       url.hostname = "skyjrat.com";
       return withSecurityHeaders(
-        new Response(null, { status: 301, headers: { location: url.toString() } })
+        new Response(null, { status: 301, headers: { location: url.toString() } }),
+        nonce
       );
     }
 
@@ -781,7 +817,8 @@ export default {
       const to = new URL("/admin" + p.slice(4), url);
       to.search = url.search;
       return withSecurityHeaders(
-        new Response(null, { status: 301, headers: { location: to.toString() } })
+        new Response(null, { status: 301, headers: { location: to.toString() } }),
+        nonce
       );
     }
 
@@ -790,7 +827,7 @@ export default {
     let res;
     try {
       if (isAdmin) {
-        res = await handleAdmin(req, url, env);
+        res = await handleAdmin(req, url, env, nonce);
       } else if (p === "/track") {
         res = await handleTrack(req, env);
       } else if (!env.ASSETS) {
@@ -798,8 +835,19 @@ export default {
         res = new Response("internal error (assets binding missing)", { status: 500 });
       } else {
         // Public site: straight to the static assets platform. The platform
-        // caches these; the Worker itself does no work beyond forwarding.
+        // caches these; the Worker itself does no work beyond forwarding —
+        // except for HTML, which is rewritten to stamp this request's CSP
+        // nonce onto its inline <script> tags (see injectNonce()).
         res = await env.ASSETS.fetch(req);
+        const type = res.headers.get("content-type") || "";
+        if (req.method === "GET" && type.includes("text/html")) {
+          const stamped = injectNonce(await res.text(), nonce);
+          res = new Response(stamped, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+        }
       }
     } catch (err) {
       // Never echo exception details to clients — log them here.
@@ -809,6 +857,26 @@ export default {
         : new Response("Internal error", { status: 500 });
     }
 
-    return withSecurityHeaders(res);
+    return withSecurityHeaders(res, nonce);
   },
+};
+
+// Named exports for unit tests (test/worker.test.js). The default export
+// above remains the Worker's fetch handler; these are pure helpers plus
+// the session functions exercised against a fake D1.
+export {
+  base64url,
+  base64urlToBytes,
+  bucketReferrer,
+  buildCSP,
+  buildSeries,
+  escapeHtml,
+  fmtDay,
+  getAuthConfig,
+  getSessionToken,
+  hashToken,
+  injectNonce,
+  issueSession,
+  trackAllowed,
+  verifyPassword,
 };

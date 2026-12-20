@@ -673,12 +673,17 @@ html[data-theme="dark"] .auth-error {
 .chart {
   display: flex;
   align-items: flex-end;
+  gap: 2px;
   height: 130px;
   padding: 0.75rem 0.75rem 0.5rem;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow);
+}
+
+.chart.narrow {
+  gap: 0;
 }
 
 .chart .bar {
