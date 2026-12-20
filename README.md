@@ -1,6 +1,6 @@
 # Personal Site
 
-**Live:** <https://skyjrat.com> (custom domain, worker is the origin; the `workers.dev` URL keeps working too) — deploys automatically on every push to `main`.
+**Live:** <https://skyjrat.com> (custom domain, worker is the origin; `www` 301-redirects to the apex, and the `workers.dev` URL keeps working too) — deploys automatically on every push to `main`.
 
 A personal website served by one Cloudflare Worker:
 

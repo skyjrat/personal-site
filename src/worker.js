@@ -2,6 +2,7 @@
    skyjrat — personal site (dynamic)
 
    One Worker serves everything:
+     www          → 301 to the apex (www.skyjrat.com is a redirector only)
      /            → public site (static assets: current design)
      /css, /js…   → static assets
      (unknown)    → styled 404 page (asset, via not_found_handling)
@@ -717,6 +718,18 @@ async function handleHub(req, url, env) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+
+    // www is a redirector, not a host: everything on www.skyjrat.com
+    // permanently 301s to the apex, path and query preserved. The apex is
+    // the canonical URL (og:url, robots.txt, analytics rows) — no page is
+    // ever served from www, so it can't double-count in the dashboard.
+    if (url.hostname === "www.skyjrat.com") {
+      url.hostname = "skyjrat.com";
+      return withSecurityHeaders(
+        new Response(null, { status: 301, headers: { location: url.toString() } })
+      );
+    }
+
     const p = url.pathname;
     const isHub = p.startsWith("/hub");
 

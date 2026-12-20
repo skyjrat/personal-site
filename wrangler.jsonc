@@ -19,7 +19,10 @@
     // manages the CNAME record and the TLS certificate. The workers.dev URL
     // keeps working alongside it; bookmarks and og:url use skyjrat.com.
     // (Flip to false to make skyjrat.com the only entry point.)
-    { "pattern": "skyjrat.com", "custom_domain": true }
+    { "pattern": "skyjrat.com", "custom_domain": true },
+    // www is attached so it has a DNS record + certificate; the worker
+    // 301-redirects everything on it to the apex (see fetch()).
+    { "pattern": "www.skyjrat.com", "custom_domain": true }
   ],
   // Keep the workers.dev URL alive alongside the custom domain. Newer
   // wrangler versions default this to false, which would have silently
