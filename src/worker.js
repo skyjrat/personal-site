@@ -9,7 +9,7 @@
      /hub/logout  → ends the session
 
    Private area protection (defense layers):
-     1. argon2id password hash (checked in the worker — never stored in
+     1. PBKDF2-SHA-512 password hash (checked in the worker — never stored in
         the clear, never shipped to the browser)
      2. brute-force rate limiting per IP (D1)
      3. opaque session tokens in D1, HttpOnly+Secure+SameSite=Strict cookie
@@ -25,17 +25,19 @@
    idea for later: log-only + generic 500 on public paths.
    ===================================================================== */
 
-import { argon2Verify } from "hash-wasm";
-
 // ---------------------------------------------------------------------------
 // Auth constants
 // ---------------------------------------------------------------------------
 
-// Initial hub password, argon2id (m=64 MiB, t=3, p=1, 32-byte output).
+// Initial hub password, PBKDF2-SHA-512 (3,000 iterations, 16-byte salt,
+// 32-byte digest). Pure WebCrypto — no WASM or dependencies in the bundle.
+// (hash-wasm/argon2id was replaced: its WASM load misbehaved on the deployed
+// runtime and 1101'd every login request.)
 // PoC: changing the password is a code change + deploy. Phase 2 moves this
 // into the database with a change-UI in the hub.
-const PW_HASH =
-  "$argon2id$v=19$m=65536,t=3,p=1$SfSSV2+ibu8QEGl4GcxlUQ$Ojm9OFzMJ6bF4f9o4hY1LxFepRYngJ8zzzsL3+B9drY";
+const PW_SALT_B64URL = "3iDJqbywhbLEi51S8Bm28g";
+const PW_ITERATIONS = 3000;
+const PW_DIGEST_B64URL = "nBUxYLHQAPdHzZtzUbXt1nu0cKDC_ppOGToyGYZ64IQ";
 
 const SESSION_TTL_SEC = 30 * 24 * 3600; // 30 days
 const MAX_ATTEMPTS = 10; // failed logins allowed per IP…
@@ -112,6 +114,36 @@ function escapeHtml(s) {
 function readSessionCookie(req) {
   const m = (req.headers.get("cookie") || "").match(/(?:^|;\s*)sid=([A-Za-z0-9_-]+)/);
   return m ? m[1] : null;
+}
+
+function base64urlToBytes(s) {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// PBKDF2-SHA-512 via WebCrypto (no WASM). A few ms of CPU — comfortably
+// inside the per-request CPU budget.
+async function verifyPassword(password) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: base64urlToBytes(PW_SALT_B64URL), iterations: PW_ITERATIONS, hash: "SHA-512" },
+    key,
+    256
+  );
+  const digest = new Uint8Array(bits);
+  const expected = base64urlToBytes(PW_DIGEST_B64URL);
+  let diff = digest.length === expected.length ? 0 : 1;
+  for (let i = 0; i < expected.length; i++) diff |= digest[i] ^ expected[i];
+  return diff === 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,8 +323,14 @@ async function handleLogin(req, env) {
     // malformed body — treat as a failed attempt
   }
 
-  // Always verify against the hash (constant work), even for empty input.
-  const ok = await argon2Verify({ hash: PW_HASH, password });
+  // Always verify (constant work), even for empty input.
+  let ok = false;
+  try {
+    ok = await verifyPassword(password);
+  } catch (err) {
+    console.error("password check failed:", err);
+    return json({ error: "password check failed" }, 500);
+  }
 
   if (!ok) {
     await env.DB
@@ -305,12 +343,15 @@ async function handleLogin(req, env) {
   await env.DB.prepare("DELETE FROM login_attempts WHERE ip = ?").bind(ip).run();
 
   const token = await issueSession(env.DB);
-  const res = Response.redirect(new URL("/hub", req.url), 302);
-  res.headers.set(
-    "set-cookie",
-    `sid=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL_SEC}`
-  );
-  return res;
+  // Response.redirect() returns immutable headers, so build the 302 manually
+  // to attach the session cookie.
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: new URL("/hub", req.url).href,
+      "set-cookie": `sid=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL_SEC}`,
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -335,16 +376,22 @@ export default {
         await ensureSchema(env.DB);
 
         if (p === "/hub/login" && req.method === "GET") return loginPage();
-        if (p === "/hub/login" && req.method === "POST") return handleLogin(req, env);
+        // `await` matters: a bare `return promise` inside try/catch does not
+        // trigger the catch when the promise rejects.
+        if (p === "/hub/login" && req.method === "POST") return await handleLogin(req, env);
 
         if (p === "/hub/logout" && req.method === "POST") {
           const token = readSessionCookie(req);
           if (token) {
             await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
           }
-          const res = Response.redirect(new URL("/", url), 302);
-          res.headers.set("set-cookie", "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
-          return res;
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: new URL("/", req.url).href,
+              "set-cookie": "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+            },
+          });
         }
 
         const token = await getSessionToken(req, env.DB);
@@ -358,7 +405,7 @@ export default {
         console.error("public: env.ASSETS binding is missing");
         return new Response("internal error (assets binding missing)", { status: 500 });
       }
-      return env.ASSETS.fetch(req);
+      return await env.ASSETS.fetch(req);
     } catch (err) {
       console.error(`${req.method} ${p} failed:`, err);
       const msg = err instanceof Error ? err.message : String(err);
