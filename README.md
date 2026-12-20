@@ -66,6 +66,13 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 - **Post pages** — self-hosted articles live in [`src/assets/posts/`](src/assets/posts). To write one: copy [`templates/post.html`](templates/post.html) to `src/assets/posts/<slug>.html`, fill in the `EDIT:` slots (title, description, og:url, date, content), then add a `posts.js` entry pointing at `/posts/<slug>`. The platform rewrites `.html` URLs to their extension-less form (auto-trailing-slash), so links and og:url use `/posts/<slug>` without the suffix. It deploys as a plain file — no build step.
 - **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.
 
+## Email
+
+- `admin@skyjrat.com` — forwards to the owner's personal inbox via Cloudflare Email Routing; a **catch-all** forwards anything else addressed to the domain to the same inbox, so nothing is silently lost.
+- The domain is also onboarded for **Cloudflare Email Sending** (the `cf-bounce.*` records), which the contact form will use to send notifications *as* `admin@skyjrat.com`.
+- Managed in the Cloudflare dashboard: **Compute → Email Service → Email Routing / Email Sending**. The destination address (personal inbox) is verified there; resending the verification link is on the same page.
+- All mail DNS is created and **locked** by Cloudflare (apex MX ×3, apex SPF, routing DKIM at `cf2024-1._domainkey`, sending records at `cf-bounce.*`, DMARC `p=reject` at `_dmarc`) — so nothing in this repo touches email, and the dashboard's spoofing warning is permanently answered.
+
 ## Notes
 
 - Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.
