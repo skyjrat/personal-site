@@ -1,0 +1,8 @@
+#!/bin/sh
+# Pre-push gate: syntax-check the Worker + shared renderer, then run the
+# full test suite (which parses every generated page's inline scripts and
+# validates wrangler.jsonc). A push that would break the deploy is
+# stopped here instead of in CI. Enable once per clone:
+#   git config core.hooksPath .githooks
+set -e
+npm run check

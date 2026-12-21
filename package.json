@@ -12,6 +12,7 @@
     "predeploy": "find src -name \".DS_Store\" -delete",
     "db:init": "wrangler d1 execute DB --local --config wrangler.dev.jsonc --command \"CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pageviews (path TEXT NOT NULL, ts INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', referrer TEXT NOT NULL DEFAULT 'direct'); CREATE INDEX IF NOT EXISTS idx_pageviews_ts ON pageviews (ts); CREATE TABLE IF NOT EXISTS contact_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, title TEXT NOT NULL, blurb TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS posts (slug TEXT PRIMARY KEY, title TEXT NOT NULL, excerpt TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS seeded (id INTEGER PRIMARY KEY CHECK (id = 1))\"",
     "test": "node --test test/worker.test.js",
+    "check": "node --check src/worker.js && node --check src/assets/js/markdown.js && npm test",
     "db:export": "./scripts/export-db.sh"
   },
   "devDependencies": {

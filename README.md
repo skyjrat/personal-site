@@ -93,6 +93,10 @@ npx wrangler r2 bucket list   # verify it appears
 
 (or Cloudflare dashboard → Storage & Databases → R2 → Create bucket, same name.) No public bucket access or API tokens are needed — the Worker is the only reader, via the `IMAGES` binding in `wrangler.jsonc`. Local dev uses on-disk simulated R2, so `wrangler dev` needs no bucket. R2's free tier covers a personal site comfortably.
 
+## Checking before you push
+
+`npm run check` syntax-checks the Worker and shared renderer and runs the full test suite — including tests that parse every generated page's inline scripts (a template-literal escaping bug can kill a page's JS while the HTML looks fine) and validate `wrangler.jsonc`. CI runs the same tests and blocks the deploy on failure. A git pre-push hook runs `npm run check` automatically; enable it once per clone with `git config core.hooksPath .githooks`.
+
 ## Notes
 
 - Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.

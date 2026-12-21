@@ -1304,3 +1304,55 @@ test("upload insertion keeps \\n as a JS escape in the generated script", async 
   // upload). The HTML source must contain the two-character escape.
   assert.ok(body.includes('+ "\\n" + snippet + "\\n" +'), "insertion line keeps \\n escapes");
 });
+
+// ---------------------------------------------------------------------------
+// Generated-page script integrity (pre-push gate)
+// ---------------------------------------------------------------------------
+
+// Extract every inline <script> body from a generated page and parse it.
+// Marker assertions can't catch template-literal escaping bugs (a raw
+// newline inside a JS string, a lost \d, ...) that kill the whole module
+// in the browser while the HTML still looks fine — this can.
+function assertInlineScriptsParse(html, label) {
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => m[1])
+    .filter((body) => body.trim().length > 0);
+  assert.ok(scripts.length > 0, `${label}: expected at least one inline script`);
+  for (const body of scripts) {
+    const parseable = body.replace(
+      /^\s*import\s*\{[^}]*\}\s*from\s*"[^"]*";?/m,
+      "const renderMarkdown = function () { return \"\"; };"
+    );
+    assert.doesNotThrow(() => new Function(parseable), `${label}: inline script must parse`);
+  }
+}
+
+test("every generated admin/public page's inline scripts parse", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const pages = [
+    ["/admin/login", undefined],
+    ["/admin", cookie],
+    ["/admin/traffic", cookie],
+    ["/admin/projects", cookie],
+    ["/admin/projects/new", cookie],
+    ["/admin/posts", cookie],
+    ["/admin/posts/new", cookie],
+    ["/admin/posts/hello/edit", cookie],
+    ["/admin/posts/hello/preview", cookie],
+  ];
+  for (const [path, ck] of pages) {
+    const res = await call(env, path, ck ? { headers: { cookie: ck } } : {});
+    assert.equal(res.status, 200, path);
+    assertInlineScriptsParse(await res.text(), path);
+  }
+});
+
+test("wrangler.jsonc parses and declares exactly one IMAGES R2 binding", async () => {
+  const { readFileSync } = await import("node:fs");
+  const raw = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const cfg = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, ""));
+  assert.equal(cfg.name, "personal-site");
+  assert.deepEqual(cfg.d1_databases.map((d) => d.binding), ["DB"]);
+  assert.deepEqual(cfg.r2_buckets, [{ binding: "IMAGES", bucket_name: "personal-site-images" }]);
+});
