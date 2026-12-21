@@ -18,6 +18,8 @@ Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which
 git add -A && git commit -m "changes" && git push
 ```
 
+> **After every push: purge the cache.** The Cache Rule caches `/css/*`, `/js/*`, and `/og-image.png` at the edge for a month, so visitors would otherwise keep the previous CSS/JS until it expires. Once the deploy is green, go to **Caching → Purge Everything** in the Cloudflare dashboard. (The pre-push hook prints this reminder.)
+
 > **One-time prerequisite — password secrets.** The worker reads the admin panel password's salt/iterations/digest from bindings (`PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`) — see [Admin panel](#admin-panel) for how to generate and set them. Until the three secrets exist, the public site works fine, but new admin logins fail with a 503 (existing sessions are unaffected). Set them **before** pushing the first build that reads these bindings.
 
 ## Run it locally

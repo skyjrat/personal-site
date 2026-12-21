@@ -6,3 +6,4 @@
 #   git config core.hooksPath .githooks
 set -e
 npm run check
+echo "Reminder: after the deploy, purge the cache (Cloudflare dashboard -> Caching -> Purge Everything) so visitors get fresh CSS/JS."
