@@ -1217,3 +1217,42 @@ html[data-theme="dark"] .status-published {
   color: #4ade80;
   border-color: #166534;
 }
+
+/* admin hub + draft preview */
+
+.hub-grid {
+  margin-top: 2rem;
+}
+
+.hub-card {
+  text-decoration: none;
+  color: inherit;
+}
+
+.hub-card:hover {
+  text-decoration: none;
+}
+
+.hub-count {
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.hub-count-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.preview-banner {
+  padding: 0.7rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  text-align: center;
+  color: var(--bg);
+  background: var(--accent);
+}

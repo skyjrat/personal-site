@@ -984,7 +984,7 @@ function adminPage(s, nonce) {
       : `<p class="muted">Nothing recorded yet.</p>`;
 
   const rangeLink = (r, label) =>
-    `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/admin?range=${r}">${label}</a>`;
+    `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/admin/traffic?range=${r}">${label}</a>`;
 
   return html(
     PAGE_SHELL(
@@ -1051,6 +1051,7 @@ function adminPage(s, nonce) {
   <section class="section">
     <div class="container">
       <div class="hero-actions">
+        <a class="btn btn-ghost" href="/admin">← admin hub</a>
         <a class="btn btn-ghost" href="/">back to the site</a>
         <button class="btn btn-primary" id="logout" type="button">log out</button>
       </div>
@@ -1362,6 +1363,7 @@ function postsListPage(rows, nonce) {
         <span class="status-badge status-${po.status}">${po.status}</span>
       </div>
       <div class="admin-row-actions">
+        <a class="btn btn-ghost" href="/admin/posts/${encodeURIComponent(po.slug)}/preview">Preview</a>
         <a class="btn btn-ghost" href="/admin/posts/${encodeURIComponent(po.slug)}/edit">Edit</a>
         <form method="post" action="/admin/posts/${encodeURIComponent(po.slug)}/delete" class="inline-form js-confirm" data-confirm="Delete post \"${escapeHtml(po.title)}\"? This cannot be undone."><button class="btn btn-ghost" type="submit">Delete</button></form>
       </div>
@@ -1395,6 +1397,7 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       </div>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit">${mode === "new" ? "Create post" : "Save changes"}</button>
+        <button class="btn btn-ghost" type="submit" name="action" value="preview">Preview</button>
         <a class="btn btn-ghost" href="/admin/posts">Cancel</a>
       </div>
     </form>`,
@@ -1407,11 +1410,22 @@ async function readPostForm(req) {
   try {
     const fd = await req.formData();
     const data = {};
-    for (const key of ["title", "slug", "date", "excerpt", "body", "status"]) data[key] = fd.get(key) ?? "";
+    for (const key of ["title", "slug", "date", "excerpt", "body", "status", "action"]) data[key] = fd.get(key) ?? "";
     return data;
   } catch {
     return null;
   }
+}
+
+// Preview a post exactly as postPage renders it, behind the session
+// gate, with a banner and noindex so drafts never leak into search.
+// Works for saved posts (GET .../preview) and for unsaved form input
+// (POST with action=preview), without writing anything to D1.
+function previewPostPage(post, nonce, note) {
+  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body));
+  const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
+  const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)}</div>`);
+  return new Response(injectNonce(withBanner, nonce), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
 const redirectToPosts = (req) => new Response(null, { status: 303, headers: { location: new URL("/admin/posts", req.url).href } });
@@ -1421,6 +1435,7 @@ async function handlePosts(req, url, env, nonce) {
   const slugRe = /^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)$/;
   const editMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/edit$/);
   const deleteMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/delete$/);
+  const previewMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/preview$/);
   if (p === "/admin/posts" && req.method === "GET") {
     return postsListPage(await listPostsAdmin(env), nonce);
   }
@@ -1432,6 +1447,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validatePost(data, { isNew: true });
     if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce);
+    if (data.action === "preview") return previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.");
     if (await getPostAdmin(env, checked.value.slug)) {
       return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
@@ -1450,6 +1466,11 @@ async function handlePosts(req, url, env, nonce) {
     if (!post) return new Response("Not found", { status: 404 });
     return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, body: post.body, status: post.status } }, nonce);
   }
+  if (previewMatch && req.method === "GET") {
+    const post = await getPostAdmin(env, previewMatch[1]);
+    if (!post) return new Response("Not found", { status: 404 });
+    return previewPostPage(post, nonce, post.status === "published" ? "Preview of a published post — the public URL shows the same page." : "Draft preview — this post is not visible on the public site yet.");
+  }
   if (deleteMatch && req.method === "POST") {
     await env.DB.prepare("DELETE FROM posts WHERE slug = ?").bind(deleteMatch[1]).run();
     homeCache = null;
@@ -1467,6 +1488,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!checked.ok) {
       return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce);
     }
+    if (data.action === "preview") return previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.");
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
       return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
@@ -1804,6 +1826,30 @@ async function handleLogin(req, env) {
   });
 }
 
+// The admin hub: a landing page listing the private sections, so the
+// dashboard no longer lands on traffic by default. Counts come from
+// three cheap COUNT queries on the same database.
+async function adminHub(env, nonce) {
+  const [projectsRes, publishedRes, draftRes] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM projects").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'published'").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'draft'").first(),
+  ]);
+  const card = (href, title, desc, count, countLabel) => `<a class="card hub-card" href="${href}">
+      <span class="hub-count">${count} <span class="hub-count-label">${countLabel}</span></span>
+      <h3>${title}</h3>
+      <p>${desc}</p>
+      <span class="card-link">Open <span class="arrow" aria-hidden="true">→</span></span>
+    </a>`;
+  return adminShell("skyjrat — admin", `<h1 class="hero-h1">admin<span class="accent-dot">.</span></h1>
+    <p class="muted">Pick a section. Everything here is private to this password — nothing on these pages is indexed or linked from the public site.</p>
+    <div class="card-grid hub-grid">
+      ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", "—", "dashboard")}
+      ${card("/admin/projects", "Projects", "The project cards on the home page — create, edit, hide, reorder and delete.", projectsRes?.n ?? 0, "projects")}
+      ${card("/admin/posts", "Writing", "Posts in Markdown. Drafts stay private until you publish them.", (publishedRes?.n ?? 0) + (draftRes?.n ?? 0), `posts · ${publishedRes?.n ?? 0} published, ${draftRes?.n ?? 0} drafts`)}
+    </div>`, nonce);
+}
+
 // ---------------------------------------------------------------------------
 // Admin panel router
 // ---------------------------------------------------------------------------
@@ -1849,7 +1895,14 @@ async function handleAdmin(req, url, env, nonce) {
 
   const token = await getSessionToken(req, env.DB);
   if (!token) return Response.redirect(new URL("/admin/login", url), 302);
+  if ((p === "/admin" || p === "/admin/") && url.searchParams.get("range")) {
+    // Legacy dashboard URL: the traffic view now lives at /admin/traffic.
+    return Response.redirect(new URL("/admin/traffic?range=" + encodeURIComponent(url.searchParams.get("range")), url), 302);
+  }
   if (p === "/admin" || p === "/admin/") {
+    return adminHub(env, nonce);
+  }
+  if (p === "/admin/traffic") {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
     return adminPage(stats, nonce);
   }

@@ -358,6 +358,8 @@ class RouterDB {
           return { n: new Set(db.pageviews.filter((r) => r.ts >= a[0]).map((r) => r.path)).size };
         }
         if (sql.startsWith("SELECT COUNT(*) AS n FROM projects")) return { n: db.projects.size };
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM posts WHERE status = 'published'")) return { n: [...db.posts.values()].filter((r) => r.status === "published").length };
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM posts WHERE status = 'draft'")) return { n: [...db.posts.values()].filter((r) => r.status === "draft").length };
         if (sql.startsWith("SELECT COUNT(*) AS n FROM posts")) return { n: db.posts.size };
         if (sql.startsWith("SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects WHERE slug")) {
           return db.projects.get(a[0]) || null;
@@ -556,7 +558,15 @@ test("login flow issues a hashed session; dashboard renders; logout revokes", as
   assert.equal(db.sessions.has(raw), false, "raw token must never be stored");
   assert.equal(db.sessions.has(await hashToken(raw)), true);
 
-  const dash = await call(env, "/admin", { headers: { cookie: `sid=${raw}` } });
+  const hub = await call(env, "/admin", { headers: { cookie: `sid=${raw}` } });
+  assert.equal(hub.status, 200);
+  const hubBody = await hub.text();
+  assert.match(hubBody, /href="\/admin\/traffic"/);
+  assert.match(hubBody, /href="\/admin\/projects"/);
+  assert.match(hubBody, /href="\/admin\/posts"/);
+  assert.doesNotMatch(hubBody, /views · 28 days/);
+
+  const dash = await call(env, "/admin/traffic", { headers: { cookie: `sid=${raw}` } });
   assert.equal(dash.status, 200);
   const body = await dash.text();
   assert.match(body, /views · 28 days/);
@@ -564,8 +574,12 @@ test("login flow issues a hashed session; dashboard renders; logout revokes", as
   assert.doesNotMatch(body, / style="/);
   assert.equal(nonceCount(body, cspNonce(dash)), 2);
 
-  const ranged = await call(env, "/admin?range=7", { headers: { cookie: `sid=${raw}` } });
+  const ranged = await call(env, "/admin/traffic?range=7", { headers: { cookie: `sid=${raw}` } });
   assert.match(await ranged.text(), /views · 7 days/);
+
+  const legacy = await call(env, "/admin?range=7", { headers: { cookie: `sid=${raw}` } });
+  assert.equal(legacy.status, 302);
+  assert.match(legacy.headers.get("location"), /\/admin\/traffic\?range=7$/);
 
   const out = await call(env, "/admin/logout", { method: "POST", headers: { cookie: `sid=${raw}` } });
   assert.equal(out.status, 302);
@@ -638,7 +652,7 @@ test("dashboard chart is decorative with a visually-hidden data table", async ()
   db.pageviews.push({ path: "/", ts: Date.now(), country: "GB", referrer: "direct" });
   const login = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }));
   const raw = (login.headers.get("set-cookie") || "").split(";")[0].slice(4);
-  const dash = await call(env, "/admin", { headers: { cookie: `sid=${raw}` } });
+  const dash = await call(env, "/admin/traffic", { headers: { cookie: `sid=${raw}` } });
   const body = await dash.text();
   assert.match(body, /<div class="chart" aria-hidden="true">/);
   assert.match(body, /<table class="visually-hidden"><caption>Daily views by day \(UTC\)<\/caption>/);
@@ -1078,4 +1092,59 @@ test("posts create with duplicate slug or invalid input re-renders the form and 
   assert.equal(bad.status, 200);
   assert.match(await bad.text(), /class="form-errors"/);
   assert.equal(db.posts.size, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Admin hub + draft preview (Phase 4)
+// ---------------------------------------------------------------------------
+
+test("admin hub shows section cards with live counts, not the traffic chart", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  db.posts.set("draft-x", { slug: "draft-x", title: "Draft X", excerpt: "", date: "2026-12-21", body: "x", status: "draft", created_at: 0, updated_at: 0 });
+  const res = await call(env, "/admin", { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /Traffic/);
+  assert.match(body, /Projects/);
+  assert.match(body, /Writing/);
+  assert.match(body, /1 published, 1 drafts/);
+  assert.doesNotMatch(body, /data-height="/);
+  assert.doesNotMatch(body, /views ·/);
+});
+
+test("draft preview renders behind the session gate and stays hidden publicly", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  await call(env, "/admin/posts", postForm({
+    title: "Preview Draft", slug: "preview-draft", date: "2026-12-22", excerpt: "P.", body: "## Head\n\n**bold** words.", status: "draft",
+  }, cookie));
+  assert.equal((await call(env, "/admin/posts/preview-draft/preview")).status, 302); // unauthenticated
+  const res = await call(env, "/admin/posts/preview-draft/preview", { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /class="preview-banner"/);
+  assert.match(body, /<h3>Head<\/h3>/);
+  assert.match(body, /<strong>bold<\/strong>/);
+  assert.match(body, /noindex, nofollow/);
+  assert.equal((await call(env, "/posts/preview-draft")).status, 404);
+  assert.equal((await call(env, "/admin/posts/nope/preview", { headers: { cookie } })).status, 404);
+});
+
+test("POST preview renders unsaved input without saving anything", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const res = await call(env, "/admin/posts", postForm({
+    title: "Unsaved Preview", slug: "unsaved", date: "2026-12-22", excerpt: "", body: "Preview *me*.",
+    status: "draft", action: "preview",
+  }, cookie));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /<em>me<\/em>/);
+  assert.equal(db.posts.has("unsaved"), false);
+
+  const bad = await call(env, "/admin/posts", postForm({
+    title: "", slug: "unsaved", date: "2026-12-22", body: "", status: "draft", action: "preview",
+  }, cookie));
+  assert.equal(bad.status, 200);
+  assert.match(await bad.text(), /class="form-errors"/);
 });
