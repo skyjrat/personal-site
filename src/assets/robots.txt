@@ -3,3 +3,5 @@ Allow: /
 Disallow: /admin
 Disallow: /hub
 Disallow: /track
+
+Sitemap: https://skyjrat.com/sitemap.xml

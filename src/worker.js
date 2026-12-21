@@ -417,41 +417,33 @@ async function handleTrack(req, env) {
 }
 
 // Dashboard queries. All read-only; volumes on a personal site are tiny.
+// The seven reads are independent, so run them concurrently instead of
+// paying seven sequential D1 round-trips per dashboard load.
 async function fetchStats(db, rangeParam) {
   const rangeDays = [7, 28, 365].includes(Number(rangeParam)) ? Number(rangeParam) : 28;
   const since = Date.now() - rangeDays * 86400000;
 
-  const daily = (await db
-    .prepare("SELECT date(ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d")
-    .bind(since)
-    .all()).results;
-  const total = (await db
-    .prepare("SELECT COUNT(*) AS n FROM pageviews WHERE ts >= ?")
-    .bind(since)
-    .first())?.n ?? 0;
-  const distinct = (await db
-    .prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT path FROM pageviews WHERE ts >= ?)")
-    .bind(since)
-    .first())?.n ?? 0;
-  const topPaths = (await db
-    .prepare("SELECT path, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY path ORDER BY n DESC, path ASC LIMIT 8")
-    .bind(since)
-    .all()).results;
-  const referrers = (await db
-    .prepare("SELECT referrer, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY referrer ORDER BY n DESC LIMIT 6")
-    .bind(since)
-    .all()).results;
-  const countries = (await db
-    .prepare("SELECT country, COUNT(*) AS n FROM pageviews WHERE ts >= ? AND country != '-' GROUP BY country ORDER BY n DESC LIMIT 6")
-    .bind(since)
-    .all()).results;
-  const allTime =
-    (await db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM pageviews").first()) ?? {
-      n: 0,
-      first: null,
-    };
+  const [dailyRes, totalRow, distinctRow, topRes, refRes, countryRes, allTimeRow] =
+    await Promise.all([
+      db.prepare("SELECT date(ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d").bind(since).all(),
+      db.prepare("SELECT COUNT(*) AS n FROM pageviews WHERE ts >= ?").bind(since).first(),
+      db.prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT path FROM pageviews WHERE ts >= ?)").bind(since).first(),
+      db.prepare("SELECT path, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY path ORDER BY n DESC, path ASC LIMIT 8").bind(since).all(),
+      db.prepare("SELECT referrer, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY referrer ORDER BY n DESC LIMIT 6").bind(since).all(),
+      db.prepare("SELECT country, COUNT(*) AS n FROM pageviews WHERE ts >= ? AND country != '-' GROUP BY country ORDER BY n DESC LIMIT 6").bind(since).all(),
+      db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM pageviews").first(),
+    ]);
 
-  return { rangeDays, daily, total, distinct, topPaths, referrers, countries, allTime };
+  return {
+    rangeDays,
+    daily: dailyRes.results,
+    total: totalRow?.n ?? 0,
+    distinct: distinctRow?.n ?? 0,
+    topPaths: topRes.results,
+    referrers: refRes.results,
+    countries: countryRes.results,
+    allTime: allTimeRow ?? { n: 0, first: null },
+  };
 }
 
 // Fill in zero-view days so the chart spans the whole range (UTC days).
@@ -509,7 +501,7 @@ function loginPage(error, nonce) {
     <h1>skyjrat<span class="accent-dot">.</span></h1>
     <p class="muted">This area is private. Enter your password.</p>
     <form id="login-form">
-      <input type="password" id="pw" name="password" required autofocus autocomplete="current-password" placeholder="password" />
+      <input type="password" id="pw" name="password" required autofocus autocomplete="current-password" aria-label="Password" placeholder="password" />
       <button class="btn btn-primary" type="submit">Unlock</button>
     </form>
     <p class="auth-error" id="err" role="alert">${error ? escapeHtml(error) : ""}</p>
@@ -519,8 +511,11 @@ function loginPage(error, nonce) {
 <script nonce="${nonce}">
   var form = document.getElementById("login-form");
   var err = document.getElementById("err");
+  var btn = form.querySelector("button[type=submit]");
   form.addEventListener("submit", function (e) {
     e.preventDefault();
+    if (btn.disabled) return; // in flight — don't double-submit (or double-count a failed attempt)
+    btn.disabled = true;
     err.textContent = "";
     fetch("/admin/login", {
       method: "POST",
@@ -533,9 +528,9 @@ function loginPage(error, nonce) {
           return r
             .json()
             .catch(function () { return { error: "something went wrong" }; })
-            .then(function (d) { err.textContent = d.error; });
+            .then(function (d) { err.textContent = d.error; btn.disabled = false; });
       })
-      .catch(function () { err.textContent = "network error"; });
+      .catch(function () { err.textContent = "network error"; btn.disabled = false; });
   });
 </script>`,
       nonce
@@ -758,6 +753,10 @@ async function handleAdmin(req, url, env, nonce) {
   await ensureSchema(env.DB);
 
   if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce);
+  if (p === "/admin/login" && req.method === "HEAD") {
+    // Headers-only, as HEAD promises; the body would be dropped anyway.
+    return new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+  }
   // `await` matters: a bare `return promise` inside try/catch does not
   // trigger the catch when the promise rejects.
   if (p === "/admin/login" && req.method === "POST") return await handleLogin(req, env);
@@ -830,6 +829,9 @@ export default {
         res = await handleAdmin(req, url, env, nonce);
       } else if (p === "/track") {
         res = await handleTrack(req, env);
+      } else if (req.method !== "GET" && req.method !== "HEAD") {
+        // Static assets are read-only; don't forward writes to the platform.
+        res = new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
       } else if (!env.ASSETS) {
         console.error("public: env.ASSETS binding is missing");
         res = new Response("internal error (assets binding missing)", { status: 500 });

@@ -483,15 +483,16 @@ html[data-theme="dark"] .icon-moon { display: none; }
 .hero .fade-up:nth-child(3) { animation-delay: 0.23s; }
 .hero .fade-up:nth-child(4) { animation-delay: 0.32s; }
 
-/* Only hide "reveal" elements when JS is available (see <head> script
-   adding the .js class) so content never disappears without JS. */
-html.js .reveal {
+/* Only hide "reveal" elements once main.js has armed the observer
+   (reveal-ready) — if the script fails to load, content stays visible
+   instead of disappearing behind html.js alone. */
+html.js.reveal-ready .reveal {
   opacity: 0;
   transform: translateY(14px);
   transition: opacity 0.55s ease, transform 0.55s ease;
 }
 
-html.js .reveal.in {
+html.js.reveal-ready .reveal.in {
   opacity: 1;
   transform: none;
 }
@@ -560,7 +561,7 @@ html.js .reveal.in {
   min-height: 1.2em;
   margin: 0.8rem 0 0;
   font-size: 0.9rem;
-  color: #ef4444;
+  color: #b91c1c; /* 6.5:1 on white — #ef4444 was only 3.8:1 */
 }
 
 html[data-theme="dark"] .auth-error {

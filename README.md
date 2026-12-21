@@ -65,6 +65,7 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 
 - **Projects / intro / links** — in [`src/assets/index.html`](src/assets/index.html); the project cards (currently: this site) are edited there, the GitHub link appears in the hero and the "Find me" section, and the admin panel link lives quietly in the footer.
 - **Posts** — append entries to [`src/assets/js/posts.js`](src/assets/js/posts.js); the Writing section renders itself from that list (the format is commented inside the file).
+- **Sitemap** — [`src/assets/sitemap.xml`](src/assets/sitemap.xml) is static; add a `<url>` entry whenever you publish a post.
 - **Post pages** — self-hosted articles live in [`src/assets/posts/`](src/assets/posts). To write one: copy [`templates/post.html`](templates/post.html) to `src/assets/posts/<slug>.html`, fill in the `EDIT:` slots (title, description, og:url, date, content), then add a `posts.js` entry pointing at `/posts/<slug>`. The platform rewrites `.html` URLs to their extension-less form (auto-trailing-slash), so links and og:url use `/posts/<slug>` without the suffix. It deploys as a plain file — no build step.
 - **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.
 

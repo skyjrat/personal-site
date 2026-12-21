@@ -78,6 +78,9 @@
 
 // --------------------------- reveal on scroll -----------------------
 (function () {
+  // Arm the hidden state only now — if this script never runs, the
+  // .reveal elements stay visible (see the CSS gate on .reveal-ready).
+  document.documentElement.classList.add("reveal-ready");
   var els = Array.prototype.slice.call(document.querySelectorAll(".reveal"));
   if (!els.length) return;
 

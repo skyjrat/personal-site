@@ -4,6 +4,7 @@
 // under Node (WebCrypto is available globally since Node 19).
 
 import { test } from "node:test";
+import worker from "../src/worker.js";
 import assert from "node:assert/strict";
 import { createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import {
@@ -264,4 +265,206 @@ test("trackAllowed permits up to the limit, then blocks", () => {
   for (let i = 0; i < 200; i++) assert.equal(trackAllowed(ip), true);
   assert.equal(trackAllowed(ip), false);
   assert.equal(trackAllowed(`${ip}-other`), true);
+});
+
+// ---------------------------------------------------------------------------
+// Router integration tests — real fetch handler, fake bindings
+// ---------------------------------------------------------------------------
+
+class RouterDB {
+  constructor() {
+    this.sessions = new Map(); // hash -> { created_at, expires_at }
+    this.attempts = []; // { ip, ts }
+    this.pageviews = []; // { path, ts, country, referrer }
+  }
+  prepare(sql) {
+    const db = this;
+    const stmt = {
+      _args: [],
+      bind(...args) { stmt._args = args; return stmt; },
+      async run() {
+        const a = stmt._args;
+        if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2] });
+        else if (sql.startsWith("DELETE FROM sessions WHERE expires_at")) {
+          for (const [k, v] of db.sessions) if (v.expires_at < a[0]) db.sessions.delete(k);
+        } else if (sql.startsWith("DELETE FROM sessions WHERE token")) db.sessions.delete(a[0]);
+        else if (sql.startsWith("INSERT INTO login_attempts")) db.attempts.push({ ip: a[0], ts: a[1] });
+        else if (sql.startsWith("DELETE FROM login_attempts WHERE ts")) db.attempts = db.attempts.filter((r) => r.ts >= a[0]);
+        else if (sql.startsWith("DELETE FROM login_attempts WHERE ip")) db.attempts = db.attempts.filter((r) => r.ip !== a[0]);
+        else if (sql.startsWith("INSERT INTO pageviews")) db.pageviews.push({ path: a[0], ts: a[1], country: a[2], referrer: a[3] });
+        // CREATE TABLE / CREATE INDEX: no-op.
+        return { success: true };
+      },
+      async first() {
+        const a = stmt._args;
+        if (sql.startsWith("SELECT token FROM sessions")) {
+          const row = db.sessions.get(a[0]);
+          return row && row.expires_at > a[1] ? { token: a[0] } : null;
+        }
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM login_attempts")) {
+          return { n: db.attempts.filter((r) => r.ip === a[0]).length };
+        }
+        if (sql.startsWith("SELECT COUNT(*) AS n, MIN(ts)")) {
+          return { n: db.pageviews.length, first: db.pageviews.length ? Math.min(...db.pageviews.map((r) => r.ts)) : null };
+        }
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM (SELECT DISTINCT")) {
+          return { n: new Set(db.pageviews.filter((r) => r.ts >= a[0]).map((r) => r.path)).size };
+        }
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM pageviews")) {
+          return { n: db.pageviews.filter((r) => r.ts >= a[0]).length };
+        }
+        return null;
+      },
+      async all() {
+        const inRange = db.pageviews.filter((r) => r.ts >= stmt._args[0]);
+        const group = (key, filter = () => true) => {
+          const counts = new Map();
+          for (const r of inRange) if (filter(r)) counts.set(r[key], (counts.get(r[key]) || 0) + 1);
+          return [...counts.entries()].map(([k, n]) => ({ [key]: k, n })).sort((x, y) => y.n - x.n || String(x[key]).localeCompare(String(y[key])));
+        };
+        if (sql.startsWith("SELECT date(ts")) {
+          const byDay = new Map();
+          for (const r of inRange) {
+            const d = new Date(r.ts).toISOString().slice(0, 10);
+            byDay.set(d, (byDay.get(d) || 0) + 1);
+          }
+          return { results: [...byDay.entries()].map(([d, n]) => ({ d, n })).sort((x, y) => x.d.localeCompare(y.d)) };
+        }
+        if (sql.startsWith("SELECT path, COUNT")) return { results: group("path").slice(0, 8) };
+        if (sql.startsWith("SELECT referrer, COUNT")) return { results: group("referrer").slice(0, 6) };
+        if (sql.startsWith("SELECT country, COUNT")) return { results: group("country", (r) => r.country !== "-").slice(0, 6) };
+        return { results: [] };
+      },
+    };
+    return stmt;
+  }
+}
+
+const HOME_HTML = '<!doctype html><script>(function(){})();</script><script src="/js/main.js" defer></script><p>home</p>';
+const NOT_FOUND_HTML = '<!doctype html><script>(function(){})();</script><p>404</p>';
+
+function fakeAssets() {
+  return {
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/") return new Response(HOME_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (path === "/css/styles.css") return new Response("body{}", { headers: { "content-type": "text/css" } });
+      if (path === "/sitemap.xml") return new Response("<urlset/>", { headers: { "content-type": "application/xml" } });
+      return new Response(NOT_FOUND_HTML, { status: 404, headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  };
+}
+
+function makeEnv() {
+  const db = new RouterDB();
+  return { env: { DB: db, ASSETS: fakeAssets(), ...envFromAuth(makeAuth("router-password")) }, db };
+}
+
+const call = (env, path, init = {}) => worker.fetch(new Request(`https://skyjrat.com${path}`, init), env);
+const cspNonce = (res) => {
+  const csp = res.headers.get("content-security-policy") || "";
+  const m = csp.match(/nonce-([^']+)/);
+  return m ? m[1] : null;
+};
+const nonceCount = (body, nonce) => body.split(`nonce="${nonce}"`).length - 1;
+const postJson = (path, data, headers = {}) =>
+  ({ method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(data) });
+
+test("GET / stamps inline scripts with the CSP nonce and leaves src scripts alone", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/");
+  assert.equal(res.status, 200);
+  const nonce = cspNonce(res);
+  assert.ok(nonce, "CSP carries a nonce");
+  assert.doesNotMatch(res.headers.get("content-security-policy"), /unsafe-inline/);
+  const body = await res.text();
+  assert.equal(nonceCount(body, nonce), 1);
+  assert.match(body, /<script src="\/js\/main.js" defer><\/script>/);
+});
+
+test("non-HTML assets pass through with security headers", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/css/styles.css");
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), "body{}");
+  assert.ok(cspNonce(res));
+});
+
+test("unknown paths serve the 404 page stamped, with status preserved", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/definitely-not-here");
+  assert.equal(res.status, 404);
+  assert.equal(nonceCount(await res.text(), cspNonce(res)), 1);
+});
+
+test("public assets reject non-GET/HEAD methods", async () => {
+  const { env } = makeEnv();
+  assert.equal((await call(env, "/", { method: "PUT" })).status, 405);
+  assert.equal((await call(env, "/css/styles.css", { method: "DELETE" })).status, 405);
+  assert.equal((await call(env, "/track", { method: "GET" })).status, 405);
+});
+
+test("www and legacy /hub redirect to the apex / admin", async () => {
+  const { env } = makeEnv();
+  const www = await worker.fetch(new Request("https://www.skyjrat.com/posts/hello?x=1"), env);
+  assert.equal(www.status, 301);
+  assert.equal(www.headers.get("location"), "https://skyjrat.com/posts/hello?x=1");
+  const hub = await call(env, "/hub/login");
+  assert.equal(hub.status, 301);
+  assert.equal(hub.headers.get("location"), "https://skyjrat.com/admin/login");
+});
+
+test("unauthenticated /admin redirects to login; HEAD login is 200", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/admin");
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get("location"), "https://skyjrat.com/admin/login");
+  assert.equal((await call(env, "/admin/login", { method: "HEAD" })).status, 200);
+  const login = await call(env, "/admin/login");
+  assert.equal(login.status, 200);
+  assert.equal(nonceCount(await login.text(), cspNonce(login)), 2); // head theme + form script
+});
+
+test("login flow issues a hashed session; dashboard renders; logout revokes", async () => {
+  const { env, db } = makeEnv();
+  const now = Date.now();
+  db.pageviews.push(
+    { path: "/", ts: now, country: "GB", referrer: "github" },
+    { path: "/posts/hello", ts: now, country: "US", referrer: "direct" },
+    { path: "/", ts: now, country: "GB", referrer: "github" },
+  );
+  assert.equal((await call(env, "/admin/login", postJson("/admin/login", { password: "wrong" }))).status, 401);
+  const login = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }));
+  assert.equal(login.status, 302);
+  const setCookie = login.headers.get("set-cookie") || "";
+  assert.match(setCookie, /^sid=[A-Za-z0-9_-]+; Path=\/; HttpOnly; Secure; SameSite=Strict/);
+  const raw = setCookie.split(";")[0].slice(4);
+  assert.equal(db.sessions.has(raw), false, "raw token must never be stored");
+  assert.equal(db.sessions.has(await hashToken(raw)), true);
+
+  const dash = await call(env, "/admin", { headers: { cookie: `sid=${raw}` } });
+  assert.equal(dash.status, 200);
+  const body = await dash.text();
+  assert.match(body, /views · 28 days/);
+  assert.match(body, /data-height="/);
+  assert.doesNotMatch(body, / style="/);
+  assert.equal(nonceCount(body, cspNonce(dash)), 2);
+
+  const ranged = await call(env, "/admin?range=7", { headers: { cookie: `sid=${raw}` } });
+  assert.match(await ranged.text(), /views · 7 days/);
+
+  const out = await call(env, "/admin/logout", { method: "POST", headers: { cookie: `sid=${raw}` } });
+  assert.equal(out.status, 302);
+  assert.equal(db.sessions.size, 0);
+  assert.equal((await call(env, "/admin", { headers: { cookie: `sid=${raw}` } })).status, 302);
+});
+
+test("/track records bucketed referrers and sanitises spoofed paths", async () => {
+  const { env, db } = makeEnv();
+  assert.equal((await call(env, "/track", postJson("/track", { p: "/posts/hello", r: "https://www.github.com/x" }))).status, 204);
+  assert.equal((await call(env, "/track", postJson("/track", { p: "https://evil.example/x", r: "" }))).status, 204);
+  assert.deepEqual(
+    db.pageviews.map((r) => [r.path, r.referrer, r.country]),
+    [["/posts/hello", "github", "-"], ["/", "direct", "-"]],
+  );
 });
