@@ -44,8 +44,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       # Catch a broken deploy immediately rather than on the next visit.
-      # (Records one "/" pageview in the analytics — see scripts/smoke.sh.)
+      # Against the workers.dev URL, not the apex: GitHub runners are
+      # bot-challenged (Turnstile 403) on the custom domain, while
+      # workers.dev serves the same deployment without zone bot
+      # management. Apex/www redirect behaviour is covered by the
+      # router unit tests instead. (Records one "/" pageview — see
+      # scripts/smoke.sh.)
       - name: Smoke-test the live deployment
         run: ./scripts/smoke.sh
         env:
-          SMOKE_BASE_URL: https://skyjrat.com
+          SMOKE_BASE_URL: https://personal-site.matthewrgamma.workers.dev

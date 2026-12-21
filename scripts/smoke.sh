@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Post-deploy smoke check: hits the live site and fails (exit 1) on the
-# first problem. Run by CI after every deploy; run locally against
-# wrangler dev with SMOKE_BASE_URL=http://127.0.0.1:8787 ./scripts/smoke.sh
+# first problem. Run by CI after every deploy (against the workers.dev
+# URL — see .github/workflows/deploy.yml); run locally against
+# wrangler dev with SMOKE_BASE_URL=http://127.0.0.1:8787 ./scripts/smoke.sh,
+# or manually against the apex with the default base.
 #
 # Note: the /track check records one real "/" pageview per run — that's
 # the price of proving the pixel works, and it's the only side effect.
