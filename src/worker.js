@@ -860,12 +860,13 @@ function adminPage(s, nonce) {
 
   return html(
     PAGE_SHELL(
-      "skyjrat — admin",
+      "skyjrat — traffic",
       `<header class="site-header">
   <nav class="nav container" aria-label="Primary">
     <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
     <div class="nav-right">
       <span class="nav-badge">private</span>
+      <a href="/admin" class="nav-projects-link">Hub</a>
       <a href="/admin/projects" class="nav-projects-link">Projects</a>
       <a href="/admin/posts" class="nav-projects-link">Writing</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
@@ -882,7 +883,7 @@ function adminPage(s, nonce) {
 <main id="main" class="admin-page">
   <section class="section">
     <div class="container">
-      <h1 class="hero-h1">admin<span class="accent-dot">.</span></h1>
+      <h1 class="hero-h1">Traffic<span class="accent-dot">.</span></h1>
       <p class="muted">A private view of the public site. Each page load sends one same-origin request — the path, the day, a country code, and a coarse referrer bucket. No cookies, no visitor IPs, no third parties.</p>
     </div>
   </section>
@@ -895,7 +896,7 @@ function adminPage(s, nonce) {
       </div>
       <div class="card-grid stat-grid">
         <article class="card stat"><span class="stat-num">${s.total}</span><span class="stat-label">views · ${escapeHtml(rangeLabel)}</span></article>
-        <article class="card stat"><span class="stat-num">${s.distinct}</span><span class="stat-label">pages viewed</span></article>
+        <article class="card stat"><span class="stat-num">${s.distinct}</span><span class="stat-label">pages viewed · ${escapeHtml(rangeLabel)}</span></article>
         <article class="card stat"><span class="stat-num">${s.allTime.n}</span><span class="stat-label">views all-time</span></article>
         <article class="card stat"><span class="stat-num stat-date">${s.allTime.first ? escapeHtml(fmtDay(s.allTime.first)) : "—"}</span><span class="stat-label">first view</span></article>
       </div>
@@ -905,14 +906,14 @@ function adminPage(s, nonce) {
 
   <section class="section">
     <div class="container">
-      <h2 class="section-title">Top pages</h2>
+      <h2 class="section-title">Top pages <span class="muted">· ${escapeHtml(rangeLabel)}</span></h2>
       ${topRows}
     </div>
   </section>
 
   <section class="section">
     <div class="container">
-      <h2 class="section-title">Where it comes from</h2>
+      <h2 class="section-title">Where it comes from <span class="muted">· ${escapeHtml(rangeLabel)}</span></h2>
       <h3 class="mini-head">Referrers</h3>
       ${chips(s.referrers, "referrer")}
       <h3 class="mini-head">Countries</h3>
@@ -1043,7 +1044,8 @@ function adminShell(title, body, nonce, active) {
     <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
     <div class="nav-right">
       <span class="nav-badge">private</span>
-      ${nav("/admin", "Traffic")}
+      ${nav("/admin", "Hub")}
+      ${nav("/admin/traffic", "Traffic")}
       ${nav("/admin/projects", "Projects")}
       ${nav("/admin/posts", "Writing")}
       <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
@@ -1062,7 +1064,7 @@ function projectsListPage(rows, nonce) {
     ? rows.map((pr) => `<li class="admin-row">
       <div class="admin-row-main">
         <strong>${escapeHtml(pr.title)}</strong>
-        <span class="mono">/${escapeHtml(pr.slug)}</span>
+        <span class="mono">${escapeHtml(pr.slug)}</span>
         <span class="muted">order ${pr.sort_order} · ${pr.visible ? "visible" : "hidden"}</span>
         <span class="muted">${escapeHtml(pr.url)}</span>
       </div>
@@ -1077,7 +1079,7 @@ function projectsListPage(rows, nonce) {
       <a class="btn btn-primary" href="/admin/projects/new">New project</a>
     </div>
     <ul class="admin-list">${items}</ul>
-    <p><a href="/admin">← back to traffic</a></p>
+    <p><a href="/admin">← admin hub</a></p>
     ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/projects");
 }
 
@@ -1091,7 +1093,7 @@ function projectFormPage({ mode, fields, errors }, nonce) {
     ${errHtml}
     <form class="admin-form" method="post" action="${mode === "new" ? "/admin/projects" : "/admin/projects/" + encodeURIComponent(fields.slug)}">
       ${f("Title", input("title", fields.title, "required"))}
-      ${f("Slug", mode === "new" ? input("slug", fields.slug) : `<input type="text" value="${escapeHtml(fields.slug)}" disabled />`, mode === "new" ? "Lowercase, hyphens or underscores. Leave blank to derive it from the title." : "Slugs are permanent — this URL never changes.")}
+      ${f("Slug", mode === "new" ? input("slug", fields.slug) : `<input type="text" value="${escapeHtml(fields.slug)}" disabled />`, mode === "new" ? "Lowercase, hyphens or underscores. Leave blank to derive it from the title." : "Slugs are permanent once created.")}
       ${f("Blurb", `<textarea name="blurb" rows="4" required>${escapeHtml(fields.blurb ?? "")}</textarea>`)}
       ${f("Tags", input("tags", fields.tags), "Comma-separated, e.g. Cloudflare Workers, D1")}
       ${f("URL", input("url", fields.url, "required"), "Full http:// or https:// address")}
@@ -1246,7 +1248,7 @@ function postsListPage(rows, nonce) {
       <a class="btn btn-primary" href="/admin/posts/new">New post</a>
     </div>
     <ul class="admin-list">${items}</ul>
-    <p><a href="/admin">← back to traffic</a></p>
+    <p><a href="/admin">← admin hub</a></p>
     ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/posts");
 }
 
@@ -1289,11 +1291,18 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       var dateEl = document.getElementById("post-date");
       var bodyEl = document.getElementById("post-body");
       var out = document.getElementById("live-preview");
+      function formatPreviewDate(iso) {
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+        if (!m) return iso || "";
+        var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        var month = Number(m[2]);
+        return month >= 1 && month <= 12 ? months[month - 1] + " " + m[1] : iso;
+      }
       function renderLivePreview() {
         var words = bodyEl.value.replace(/\`\`\`[\\s\\S]*?(\`\`\`|$)/g, " ").split(/\\s+/).filter(Boolean).length;
         out.innerHTML =
           "<h1>" + escapeHtml(titleEl.value.trim() || "Untitled") + "</h1>" +
-          "<p class=\\"post-date\\">" + escapeHtml(dateEl.value || "") + " · " + Math.max(1, Math.ceil(words / 200)) + " min read</p>" +
+          "<p class=\\"post-date\\">" + escapeHtml(formatPreviewDate(dateEl.value)) + " · " + Math.max(1, Math.ceil(words / 200)) + " min read</p>" +
           renderMarkdown(bodyEl.value);
       }
       [titleEl, dateEl, bodyEl].forEach(function (el) { el.addEventListener("input", renderLivePreview); });
@@ -1451,7 +1460,7 @@ function renderPostList(rows) {
   }
   return rows
     .map((po) => {
-      const date = `${escapeHtml(formatPostDate(po.date))} · ${readingMinutes(po.body)} min`;
+      const date = `${escapeHtml(formatPostDate(po.date))} · ${readingMinutes(po.body)} min read`;
       return (
         `<li><a class="post reveal" href="/posts/${escapeHtml(po.slug)}">` +
         `<span class="post-date">${date}</span>` +
@@ -1728,7 +1737,8 @@ async function handleLogin(req, env) {
 // dashboard no longer lands on traffic by default. Counts come from
 // three cheap COUNT queries on the same database.
 async function adminHub(env, nonce) {
-  const [projectsRes, publishedRes, draftRes] = await Promise.all([
+  const [viewsRes, projectsRes, publishedRes, draftRes] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM pageviews").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM projects").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'published'").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'draft'").first(),
@@ -1742,10 +1752,10 @@ async function adminHub(env, nonce) {
   return adminShell("skyjrat — admin", `<h1 class="hero-h1">admin<span class="accent-dot">.</span></h1>
     <p class="muted">Pick a section. Everything here is private to this password — nothing on these pages is indexed or linked from the public site.</p>
     <div class="card-grid hub-grid">
-      ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", "—", "dashboard")}
+      ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", viewsRes?.n ?? 0, "views all-time")}
       ${card("/admin/projects", "Projects", "The project cards on the home page — create, edit, hide, reorder and delete.", projectsRes?.n ?? 0, "projects")}
       ${card("/admin/posts", "Writing", "Posts in Markdown. Drafts stay private until you publish them.", (publishedRes?.n ?? 0) + (draftRes?.n ?? 0), `posts · ${publishedRes?.n ?? 0} published, ${draftRes?.n ?? 0} drafts`)}
-    </div>`, nonce);
+    </div>`, nonce, "/admin");
 }
 
 // ---------------------------------------------------------------------------

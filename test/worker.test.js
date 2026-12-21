@@ -373,7 +373,8 @@ class RouterDB {
           return row && row.status === "published" ? row : null;
         }
         if (sql.startsWith("SELECT COUNT(*) AS n FROM pageviews")) {
-          return { n: db.pageviews.filter((r) => r.ts >= a[0]).length };
+          // Unbound = all-time count (the hub card); bound = since a[0].
+          return { n: a[0] === undefined ? db.pageviews.length : db.pageviews.filter((r) => r.ts >= a[0]).length };
         }
         return null;
       },
@@ -1181,4 +1182,37 @@ test("live preview script is not mangled by template-literal escaping", async ()
   // by the worker's template literal and break the script.
   assert.ok(body.includes("split(/\\s+/)"), "word-split regex keeps its backslash");
   assert.ok(body.includes('"<p class=\\"post-date\\">"'), "date line quotes are escaped in the script");
+});
+
+test("admin chrome labels match their destinations", async () => {
+  const { env, db } = makeEnv();
+  db.pageviews.push({ path: "/", ts: Date.now(), country: "GB", referrer: "github" });
+  const cookie = await loginAs(env);
+
+  // Hub: nav says Hub/Traffic/Projects/Writing and points at the right places.
+  const hub = await (await call(env, "/admin", { headers: { cookie } })).text();
+  assert.match(hub, />Hub<\/a>/);
+  assert.match(hub, /href="\/admin\/traffic"[^>]*>Traffic<\/a>/);
+  assert.match(hub, /views all-time/);
+  assert.match(hub, /<span class="hub-count">1 /); // one recorded view
+
+  // Traffic page is labelled Traffic, not admin.
+  const traffic = await (await call(env, "/admin/traffic", { headers: { cookie } })).text();
+  assert.match(traffic, /<title>skyjrat — traffic<\/title>/);
+  assert.match(traffic, /<h1 class="hero-h1">Traffic/);
+  assert.match(traffic, /pages viewed · 28 days/);
+
+  // List pages point back to the hub, not to "traffic".
+  const projects = await (await call(env, "/admin/projects", { headers: { cookie } })).text();
+  assert.match(projects, /← admin hub/);
+  assert.doesNotMatch(projects, /back to traffic/);
+  assert.doesNotMatch(projects, />\/this-site</); // slug is not a public URL
+  const posts = await (await call(env, "/admin/posts", { headers: { cookie } })).text();
+  assert.match(posts, /← admin hub/);
+  assert.match(posts, />\/posts\/hello</); // post slugs ARE public URLs
+
+  // Live preview formats the date like the published page ("Dec 2026").
+  const form = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
+  assert.match(form, /function formatPreviewDate/);
+  assert.match(form, /\["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"\]/);
 });
