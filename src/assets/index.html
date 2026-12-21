@@ -21,7 +21,6 @@
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/styles.css" />
-  <script src="js/posts.js" defer></script>
   <script src="js/main.js" defer></script>
 </head>
 <body>
@@ -77,26 +76,18 @@
     <section class="section" id="projects">
       <div class="container">
         <h2 class="section-title">Projects</h2>
-        <!-- One card per real project (title, blurb, tags, link) — the
-             "This site" card is the working example. -->
-        <div class="card-grid">
-          <article class="card reveal">
-            <h3>This site</h3>
-            <p>The page you are on: one Cloudflare Worker, zero dependencies, zero build steps. A public site, a private admin panel, self-hosted analytics, and hand-written everything.</p>
-            <div class="tags"><span class="tag">Cloudflare Workers</span><span class="tag">D1</span><span class="tag">No frameworks</span></div>
-            <a class="card-link" href="https://github.com/skyjrat/personal-site">View the source <span class="arrow" aria-hidden="true">→</span></a>
-          </article>
-        </div>
+        <!-- Projects are rendered by the Worker from D1 (see handleHome
+             in src/worker.js) — edit them in the admin panel. -->
+        <div class="card-grid"><!--PROJECTS--></div>
       </div>
     </section>
 
     <section class="section" id="writing">
       <div class="container">
         <h2 class="section-title">Writing</h2>
-        <!-- To add a post, append an entry to js/posts.js — the list below renders from that file. -->
-        <ul class="post-list" id="post-list">
-          <li class="post-empty">Nothing here yet — posts will appear here as I write them.</li>
-        </ul>
+        <!-- Writing list is rendered by the Worker from D1 (see handleHome
+             in src/worker.js) — edit posts in the admin panel. -->
+        <ul class="post-list"><!--POSTS--></ul>
       </div>
     </section>
 

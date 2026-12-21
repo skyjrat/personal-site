@@ -24,6 +24,10 @@ import {
   issueSession,
   normalizeTrackPath,
   trackAllowed,
+  formatPostDate,
+  isSafeUrl,
+  readingMinutes,
+  renderMarkdown,
   validateContact,
   verifyPassword,
 } from "../src/worker.js";
@@ -281,6 +285,9 @@ class RouterDB {
     this.attempts = []; // { ip, ts }
     this.contactAttempts = []; // { ip, ts }
     this.pageviews = []; // { path, ts, country, referrer }
+    this.projects = new Map(); // slug -> row
+    this.posts = new Map(); // slug -> row
+    this.seeded = false;
   }
   prepare(sql) {
     const db = this;
@@ -289,6 +296,21 @@ class RouterDB {
       bind(...args) { stmt._args = args; return stmt; },
       async run() {
         const a = stmt._args;
+        if (sql.startsWith("INSERT OR IGNORE INTO seeded")) {
+          if (db.seeded) return { success: true, meta: { changes: 0 } };
+          db.seeded = true;
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.startsWith("INSERT OR IGNORE INTO projects")) {
+          if (db.projects.has(a[0])) return { success: true, meta: { changes: 0 } };
+          db.projects.set(a[0], { slug: a[0], title: a[1], blurb: a[2], tags: a[3], url: a[4], sort_order: a[5], visible: a[6], updated_at: a[7] });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.startsWith("INSERT OR IGNORE INTO posts")) {
+          if (db.posts.has(a[0])) return { success: true, meta: { changes: 0 } };
+          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
+          return { success: true, meta: { changes: 1 } };
+        }
         if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2] });
         else if (sql.startsWith("DELETE FROM sessions WHERE expires_at")) {
           for (const [k, v] of db.sessions) if (v.expires_at < a[0]) db.sessions.delete(k);
@@ -320,6 +342,12 @@ class RouterDB {
         if (sql.startsWith("SELECT COUNT(*) AS n FROM (SELECT DISTINCT")) {
           return { n: new Set(db.pageviews.filter((r) => r.ts >= a[0]).map((r) => r.path)).size };
         }
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM projects")) return { n: db.projects.size };
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM posts")) return { n: db.posts.size };
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts WHERE slug")) {
+          const row = db.posts.get(a[0]);
+          return row && row.status === "published" ? row : null;
+        }
         if (sql.startsWith("SELECT COUNT(*) AS n FROM pageviews")) {
           return { n: db.pageviews.filter((r) => r.ts >= a[0]).length };
         }
@@ -332,6 +360,44 @@ class RouterDB {
           for (const r of inRange) if (filter(r)) counts.set(r[key], (counts.get(r[key]) || 0) + 1);
           return [...counts.entries()].map(([k, n]) => ({ [key]: k, n })).sort((x, y) => y.n - x.n || String(x[key]).localeCompare(String(y[key])));
         };
+        if (sql.startsWith("SELECT slug, title, blurb")) {
+          return {
+            results: [...db.projects.values()]
+              .filter((r) => r.visible === 1)
+              .sort((x, y) => x.sort_order - y.sort_order || x.slug.localeCompare(y.slug)),
+          };
+        }
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts")) {
+          return {
+            results: [...db.posts.values()]
+              .filter((r) => r.status === "published")
+              .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
+          };
+        }
+        if (sql.startsWith("SELECT slug, title, excerpt, date FROM posts")) {
+          return {
+            results: [...db.posts.values()]
+              .filter((r) => r.status === "published")
+              .map(({ slug, title, excerpt, date }) => ({ slug, title, excerpt, date }))
+              .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
+          };
+        }
+        if (sql.startsWith("SELECT slug, title, date FROM posts")) {
+          return {
+            results: [...db.posts.values()]
+              .filter((r) => r.status === "published")
+              .map(({ slug, title, date }) => ({ slug, title, date }))
+              .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
+          };
+        }
+        if (sql.startsWith("SELECT slug, date FROM posts")) {
+          return {
+            results: [...db.posts.values()]
+              .filter((r) => r.status === "published")
+              .map(({ slug, date }) => ({ slug, date }))
+              .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
+          };
+        }
         if (sql.startsWith("SELECT date(ts")) {
           const byDay = new Map();
           for (const r of inRange) {
@@ -350,7 +416,7 @@ class RouterDB {
   }
 }
 
-const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><p>home</p></body>';
+const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><div class="card-grid"><!--PROJECTS--></div><ul class="post-list"><!--POSTS--></ul><p>home</p></body>';
 const NOT_FOUND_HTML = '<!doctype html><head></head><body><p>404</p></body>';
 
 function fakeAssets() {
@@ -657,4 +723,131 @@ test("POST /contact returns 502 (and still counts the attempt) when sending fail
   assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 502);
   assert.equal(sent.length, 0);
   assert.equal(db.contactAttempts.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Markdown renderer
+// ---------------------------------------------------------------------------
+
+test("renderMarkdown handles headings, paragraphs, emphasis and code", () => {
+  const html = renderMarkdown("# Hello\n\nSome **bold** and *italic* and `code`.\n\n## Sub\n\nNext para.");
+  assert.match(html, /<h2>Hello<\/h2>/);
+  assert.match(html, /<p>Some <strong>bold<\/strong> and <em>italic<\/em> and <code>code<\/code>\.<\/p>/);
+  assert.match(html, /<h3>Sub<\/h3>/);
+});
+
+test("renderMarkdown escapes raw HTML instead of emitting it", () => {
+  const html = renderMarkdown("<script>alert(1)</script> & friends");
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; friends/);
+});
+
+test("renderMarkdown only links to safe URLs", () => {
+  const html = renderMarkdown("[ok](https://example.com) [rel](/posts/x) [bad](javascript:alert(1)) [proto](//evil.example) ![img](https://example.com/a.png) ![bad](data:text/html,x)");
+  assert.match(html, /<a href="https:\/\/example\.com">ok<\/a>/);
+  assert.match(html, /<a href="\/posts\/x">rel<\/a>/);
+  assert.doesNotMatch(html, /javascript:/);
+  assert.doesNotMatch(html, /href="\/\/evil/);
+  assert.match(html, /<img src="https:\/\/example\.com\/a\.png" alt="img" \/>/);
+  assert.doesNotMatch(html, /data:text/);
+});
+
+test("renderMarkdown handles fenced code, lists, quotes, rules and tables", () => {
+  const html = renderMarkdown("```js\nconst x = 1 < 2;\n```\n\n- one\n- two\n\n1. first\n2. second\n\n> quoted words\n\n---\n\n| A | B |\n|---|---|\n| 1 | 2 |");
+  assert.match(html, /<pre><code class="language-js">const x = 1 &lt; 2;<\/code><\/pre>/);
+  assert.match(html, /<ul><li>one<\/li><li>two<\/li><\/ul>/);
+  assert.match(html, /<ol><li>first<\/li><li>second<\/li><\/ol>/);
+  assert.match(html, /<blockquote><p>quoted words<\/p><\/blockquote>/);
+  assert.match(html, /<hr \/>/);
+  assert.match(html, /<table><thead><tr><th>A<\/th><th>B<\/th><\/tr><\/thead><tbody><tr><td>1<\/td><td>2<\/td><\/tr><\/tbody><\/table>/);
+});
+
+test("renderMarkdown protects code spans from emphasis transforms", () => {
+  assert.match(renderMarkdown("Use `**not bold**` here"), /<code>\*\*not bold\*\*<\/code>/);
+  assert.doesNotMatch(renderMarkdown("Use `**not bold**` here"), /<strong>/);
+});
+
+test("isSafeUrl, readingMinutes and formatPostDate", () => {
+  assert.equal(isSafeUrl("https://example.com"), true);
+  assert.equal(isSafeUrl("/posts/x"), true);
+  assert.equal(isSafeUrl("#top"), true);
+  assert.equal(isSafeUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeUrl("//evil.example"), false);
+  assert.equal(readingMinutes("one two three"), 1);
+  assert.equal(readingMinutes(Array(401).fill("word").join(" ")), 3);
+  assert.equal(formatPostDate("2026-12-01"), "Dec 2026");
+  assert.equal(formatPostDate("not-a-date"), "not-a-date");
+});
+
+// ---------------------------------------------------------------------------
+// Server-rendered content (home, posts, feed, sitemap)
+// ---------------------------------------------------------------------------
+
+test("GET / renders seeded projects and writing list from D1", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/");
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /<article class="card reveal"><h3>This site<\/h3>/);
+  assert.match(body, /<a class="card-link" href="https:\/\/github\.com\/skyjrat\/personal-site">View project /);
+  assert.match(body, /<a class="post reveal" href="\/posts\/hello">/);
+  assert.match(body, /Dec 2026 · 2 min/);
+  assert.match(body, /id="theme-init"/);
+  assert.match(body, /id="track-pixel"/);
+});
+
+test("GET /posts/hello renders the seeded post with meta and body", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/posts/hello");
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /<h1>Hello, and why this site is built by hand<\/h1>/);
+  assert.match(body, /<time datetime="2026-12-01">Dec 2026<\/time> · 2 min read/);
+  assert.match(body, /<pre><code class="language-js">fetch\(&quot;\/track&quot;,/);
+  assert.match(body, /<code>github<\/code>/);
+  assert.match(body, /<meta property="og:url" content="https:\/\/skyjrat\.com\/posts\/hello" \/>/);
+  assert.match(body, /id="theme-init"/);
+  assert.match(body, /id="track-pixel"/);
+});
+
+test("GET /posts/hello.html 301s to the clean URL; unknown and draft posts 404", async () => {
+  const { env, db } = makeEnv();
+  const redirect = await call(env, "/posts/hello.html");
+  assert.equal(redirect.status, 301);
+  assert.equal(redirect.headers.get("location"), "https://skyjrat.com/posts/hello");
+  const missing = await call(env, "/posts/nope");
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /id="theme-init"/);
+  db.posts.set("draft-one", { slug: "draft-one", title: "Draft", excerpt: "", date: "2026-12-20", body: "secret", status: "draft", created_at: 0, updated_at: 0 });
+  assert.equal((await call(env, "/posts/draft-one")).status, 404);
+});
+
+test("prev/next nav renders from published posts, newest first", async () => {
+  const { env, db } = makeEnv();
+  db.posts.set("older-one", { slug: "older-one", title: "Older Post", excerpt: "", date: "2026-11-01", body: "body", status: "published", created_at: 0, updated_at: 0 });
+  db.posts.set("newer-one", { slug: "newer-one", title: "Newer Post", excerpt: "", date: "2027-01-05", body: "body", status: "published", created_at: 0, updated_at: 0 });
+  const body = await (await call(env, "/posts/hello")).text();
+  assert.match(body, /class="post-nav-link" href="\/posts\/newer-one"[^>]*>\s*<span class="post-nav-label">← Newer<\/span>/);
+  assert.match(body, /class="post-nav-link next" href="\/posts\/older-one"/);
+});
+
+test("GET /feed.xml and /sitemap.xml are generated from published posts", async () => {
+  const { env } = makeEnv();
+  const feed = await call(env, "/feed.xml");
+  assert.equal(feed.status, 200);
+  assert.match(feed.headers.get("content-type"), /application\/rss\+xml/);
+  const feedBody = await feed.text();
+  assert.match(feedBody, /<title>Hello, and why this site is built by hand<\/title>/);
+  assert.match(feedBody, /<pubDate>Tue, 01 Dec 2026 12:00:00 \+0000<\/pubDate>/);
+  const sitemap = await call(env, "/sitemap.xml");
+  assert.equal(sitemap.status, 200);
+  assert.match(sitemap.headers.get("content-type"), /application\/xml/);
+  const mapBody = await sitemap.text();
+  assert.match(mapBody, /<loc>https:\/\/skyjrat\.com\/posts\/hello<\/loc>/);
+  assert.match(mapBody, /<lastmod>2026-12-01<\/lastmod>/);
+});
+
+test("GET / without a database binding fails closed with 503", async () => {
+  const env = { ASSETS: fakeAssets() };
+  assert.equal((await call(env, "/")).status, 503);
 });

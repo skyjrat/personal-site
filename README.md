@@ -65,12 +65,12 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 
 ## Edit the content
 
-- **Projects / intro / links** — in [`src/assets/index.html`](src/assets/index.html); the project cards (currently: this site) are edited there, the GitHub link appears in the hero and the "Find me" section, and the admin panel link lives quietly in the footer.
-- **Posts** — append entries to [`src/assets/js/posts.js`](src/assets/js/posts.js); the Writing section renders itself from that list (the format is commented inside the file).
-- **Sitemap** — [`src/assets/sitemap.xml`](src/assets/sitemap.xml) is static; add a `<url>` entry whenever you publish a post.
-- **Feed** — [`src/assets/feed.xml`](src/assets/feed.xml) is a hand-maintained RSS feed (autodiscovery links are in the page heads); add an `<item>` per post, newest first, mirroring the `posts.js` entry.
-- **Post pages** — self-hosted articles live in [`src/assets/posts/`](src/assets/posts). To write one: copy [`templates/post.html`](templates/post.html) to `src/assets/posts/<slug>.html`, fill in the `EDIT:` slots (title, description, og:url, date, content), then add a `posts.js` entry pointing at `/posts/<slug>`. The platform rewrites `.html` URLs to their extension-less form (auto-trailing-slash), so links and og:url use `/posts/<slug>` without the suffix. It deploys as a plain file — no build step.
+Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered by the Worker on each request — there are no post files or hand-maintained lists to edit. The admin CRUD pages for both land in Phases 2–3; until then, seed data in `src/worker.js` (`SEED_PROJECTS` / `SEED_POSTS`) is what a fresh database starts with, and the only thing to edit by hand is:
+
+- **Intro / links** — in [`src/assets/index.html`](src/assets/index.html): the hero, "Find me" section, and footer admin link. The project grid and Writing list are replaced by the Worker from D1 via the `<!--PROJECTS-->` / `<!--POSTS-->` placeholders.
 - **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.
+
+Post bodies are Markdown (headings, paragraphs, emphasis, code, lists, blockquotes, tables, links, images — rendered by the Worker's allowlist-only renderer, which escapes raw HTML). `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
 
 ## Email
 
@@ -83,7 +83,7 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 ## Notes
 
 - Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.
-- All requests pass through the Worker (`run_worker_first`) so it can attach security headers (CSP, `nosniff`, frame/permissions policy) to public responses as well as the admin panel. Public requests are then forwarded to the static-assets platform and **never touch D1** — the public site has no database dependency. The platform serves assets with `max-age=0, must-revalidate`, so the Worker's per-request work is a sub-millisecond forward — negligible at personal-site traffic.
+- All requests pass through the Worker (`run_worker_first`) so it can attach security headers (CSP, `nosniff`, frame/permissions policy) to public responses as well as the admin panel. `/`, `/posts/*`, `/feed.xml`, and `/sitemap.xml` are rendered by the Worker from D1 (last good render is served stale if D1 fails; without a database they return 503). Other public requests are forwarded to the static-assets platform, which serves them with `max-age=0, must-revalidate`.
 - Unknown paths serve a styled `404.html` (assets `not_found_handling: "404-page"`).
 - Each public page (including 404s) fires one same-origin `POST /track` per load — fire-and-forget with `keepalive`. `robots.txt` keeps search engines away from `/admin` and `/track`.
 - The theme pre-paint script and `/track` pixel are injected by the Worker into every static HTML response (single source of truth in `src/worker.js`) — static pages only carry their external `<script src>` files.

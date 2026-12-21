@@ -73,6 +73,13 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS pageviews (path TEXT NOT NULL, ts INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', referrer TEXT NOT NULL DEFAULT 'direct')",
   "CREATE INDEX IF NOT EXISTS idx_pageviews_ts ON pageviews (ts)",
   "CREATE TABLE IF NOT EXISTS contact_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)",
+  // Site content (Phase 1). projects.tags is comma-separated text.
+  // posts.status is 'draft' or 'published'; posts.body is Markdown.
+  "CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, title TEXT NOT NULL, blurb TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS posts (slug TEXT PRIMARY KEY, title TEXT NOT NULL, excerpt TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+  // One-row marker so ensureSeed() runs its seed inserts exactly once per
+  // database — deleting every project/post later must not resurrect them.
+  "CREATE TABLE IF NOT EXISTS seeded (id INTEGER PRIMARY KEY CHECK (id = 1))",
 ];
 
 let schemaReady = false; // per-isolate flag
@@ -642,6 +649,217 @@ function fmtDay(ts) {
 }
 
 // ---------------------------------------------------------------------------
+// Content — projects & posts, rendered by the Worker from D1
+// ---------------------------------------------------------------------------
+
+// Seed content, inserted once (guarded by the `seeded` marker table) so a
+// fresh database still shows the site on first deploy. Edit via the admin
+// panel once CRUD lands (Phases 2–3); these constants are the initial
+// state, not an ongoing source of truth.
+const SEED_PROJECTS = [
+  {
+    slug: "this-site",
+    title: "This site",
+    blurb:
+      "The page you are on: one Cloudflare Worker, zero dependencies, zero build steps. A public site, a private admin panel, self-hosted analytics, and hand-written everything.",
+    tags: "Cloudflare Workers, D1, No frameworks",
+    url: "https://github.com/skyjrat/personal-site",
+    sort_order: 0,
+    visible: 1,
+  },
+];
+
+const SEED_POSTS = [
+  {
+    slug: "hello",
+    title: "Hello, and why this site is built by hand",
+    excerpt:
+      "No frameworks, no build step, one small Worker. A note on how this site is made, and what the analytics actually measure.",
+    date: "2026-12-01",
+    status: "published",
+    body: [
+      "This is post number one on a rebuilt site. Everything you are reading — the pages, the theme, the private admin panel, even the analytics — is served by one small Cloudflare Worker and a few hundred lines of hand-written HTML, CSS, and JavaScript.",
+      "I keep running into the same problem with personal sites: they rot. A framework gets upgraded, a build script breaks, a dependency quietly pulls in a script nobody asked for. So this rebuild has a different contract — no frameworks, no build step, no dependencies. Every byte is something I could read in an afternoon, and it will still be readable in five years.",
+      "On the public side there is the projects list, this writing section, and the corners of the internet I maintain. Behind the password there is a small admin panel — a private dashboard that shows where the site gets looked at.",
+      "The analytics are deliberately boring. No cookies, no visitor IPs, no third parties. Each page load sends one same-origin request:",
+      "```js\nfetch(\"/track\", {\n  method: \"POST\",\n  body: JSON.stringify({ p: location.pathname, r: document.referrer || \"\" }),\n  keepalive: true,\n});\n```",
+      "The worker stores the path, the day, a country code from the edge, and a coarse referrer bucket — `github`, `search`, `hacker news`, `direct` — and throws the raw referrer away. It knows that a page was looked at, and roughly where it was linked from. It does not know who.",
+      "That is enough to answer the only question a personal site really has: did the link actually send anyone here, and what did it open next?",
+      "More of this soon — the admin panel grows, and the writing continues.",
+    ].join("\n\n"),
+  },
+];
+
+// No per-isolate flag here: the `seeded` marker row is the source of
+// truth, so a fresh database is seeded on its first request even in a
+// long-lived isolate. INSERT OR IGNORE makes concurrent first requests
+// safe (only one sees changes === 1).
+async function ensureSeed(db) {
+  try {
+    const first = await db.prepare("INSERT OR IGNORE INTO seeded (id) VALUES (1)").run();
+    if (first?.meta && first.meta.changes === 0) return; // already seeded
+    const now = Date.now();
+    for (const pr of SEED_PROJECTS) {
+      await db
+        .prepare("INSERT OR IGNORE INTO projects (slug, title, blurb, tags, url, sort_order, visible, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(pr.slug, pr.title, pr.blurb, pr.tags, pr.url, pr.sort_order, pr.visible, now)
+        .run();
+    }
+    for (const po of SEED_POSTS) {
+      await db
+        .prepare("INSERT OR IGNORE INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(po.slug, po.title, po.excerpt, po.date, po.body, po.status, now, now)
+        .run();
+    }
+  } catch (err) {
+    console.error("seed failed:", err);
+  }
+}
+
+// Last good renders, served stale if D1 fails (better than a 500 during an
+// outage). Always stored pre-injection so the CSP nonce stays fresh.
+let homeCache = null; // { html, at }
+const postCache = new Map(); // slug -> { post, prev, next }
+
+// ---------------------------------------------------------------------------
+// Markdown renderer (subset) — escapes by default; only allowlisted tags
+// are ever emitted. Supports: headings (##+ renders one level deeper than
+// the post title, so `##` -> h3), paragraphs, bold/italic (asterisks),
+// inline code, fenced code blocks, links and images (http/https, root- or
+// hash-relative only), lists, blockquotes, tables, and --- rules.
+// ---------------------------------------------------------------------------
+
+function isSafeUrl(url) {
+  return (
+    typeof url === "string" &&
+    url.length > 0 &&
+    !/[\u0000-\u0020\u007f]/.test(url) &&
+    !url.startsWith("//") &&
+    /^(https?:\/\/|\/|#|mailto:)/i.test(url)
+  );
+}
+
+function renderInline(text) {
+  let out = escapeHtml(text);
+  // Code spans first: protect their contents from every later transform.
+  const codes = [];
+  out = out.replace(/`([^`\n]+)`/g, (m, code) => {
+    codes.push(`<code>${code}</code>`);
+    return `\u0000${codes.length - 1}\u0000`;
+  });
+  // Images before links (the leading ! distinguishes them).
+  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) =>
+    isSafeUrl(url) ? `<img src="${url}" alt="${alt}" />` : alt
+  );
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) =>
+    isSafeUrl(url) ? `<a href="${url}">${label}</a>` : label
+  );
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return out.replace(/\u0000(\d+)\u0000/g, (m, idx) => codes[Number(idx)]);
+}
+
+function renderMarkdown(body) {
+  const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const isBlank = (l) => l.trim() === "";
+  const isFence = (l) => /^```[A-Za-z0-9+-]*\s*$/.test(l);
+  const isHeading = (l) => /^#{1,6}[ \t]+\S/.test(l);
+  const isHr = (l) => /^([-*_])\s*(\1\s*){2,}$/.test(l.trim());
+  const isQuote = (l) => /^>\s?/.test(l);
+  const isUnordered = (l) => /^[-*] /.test(l);
+  const isOrdered = (l) => /^\d+\. /.test(l);
+  const isTableHeader = (l, next) =>
+    l.includes("|") && next !== undefined && /^\s*\|?[\s:|-]+\|?\s*$/.test(next) && next.includes("-");
+  const startsBlock = (l, next) =>
+    isFence(l) || isHeading(l) || isHr(l) || isQuote(l) || isUnordered(l) || isOrdered(l) || isTableHeader(l, next);
+
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isBlank(line)) { i++; continue; }
+
+    if (isFence(line)) {
+      const lang = line.slice(3).trim();
+      i++;
+      const codeLines = [];
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) { codeLines.push(lines[i]); i++; }
+      i++; // closing fence (or EOF)
+      const cls = lang ? ` class="language-${escapeHtml(lang.toLowerCase())}"` : "";
+      out.push(`<pre><code${cls}>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    const h = line.match(/^(#{1,6})[ \t]+(.+)$/);
+    if (h) {
+      const level = Math.min(2 + h[1].length - 1, 6); // # -> h2, ## -> h3, ...
+      out.push(`<h${level}>${renderInline(h[2].trim())}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    if (isHr(line)) { out.push("<hr />"); i++; continue; }
+
+    if (isTableHeader(line, lines[i + 1])) {
+      const splitRow = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const header = splitRow(line);
+      const rows = [];
+      i += 2; // header + separator
+      while (i < lines.length && !isBlank(lines[i]) && lines[i].includes("|")) {
+        rows.push(splitRow(lines[i])); i++;
+      }
+      out.push(
+        `<table><thead><tr>${header.map((c) => `<th>${renderInline(c)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+      );
+      continue;
+    }
+
+    if (isQuote(line)) {
+      const quoted = [];
+      while (i < lines.length && isQuote(lines[i])) { quoted.push(lines[i].replace(/^>\s?/, "")); i++; }
+      out.push(`<blockquote><p>${renderInline(quoted.join(" "))}</p></blockquote>`);
+      continue;
+    }
+
+    if (isUnordered(line) || isOrdered(line)) {
+      const ordered = isOrdered(line);
+      const items = [];
+      while (i < lines.length && (ordered ? isOrdered(lines[i]) : isUnordered(lines[i]))) {
+        items.push(lines[i].replace(/^(?:[-*]|\d+\.) /, "")); i++;
+      }
+      const tag = ordered ? "ol" : "ul";
+      out.push(`<${tag}>${items.map((it) => `<li>${renderInline(it)}</li>`).join("")}</${tag}>`);
+      continue;
+    }
+
+    const para = [];
+    while (i < lines.length && !isBlank(lines[i]) && !startsBlock(lines[i], lines[i + 1])) {
+      para.push(lines[i].trim()); i++;
+    }
+    if (para.length) out.push(`<p>${renderInline(para.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+
+function readingMinutes(body) {
+  const words = String(body ?? "")
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .split(/\s+/)
+    .filter(Boolean).length;
+  return Math.max(1, Math.ceil(words / 200));
+}
+
+function formatPostDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return iso || "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return iso;
+  return `${months[month - 1]} ${m[1]}`;
+}
+
+// ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
 
@@ -872,6 +1090,271 @@ function adminPage(s, nonce) {
 }
 
 // ---------------------------------------------------------------------------
+// Public content rendering
+// ---------------------------------------------------------------------------
+
+function stampedResponse(htmlText, nonce) {
+  return new Response(injectNonce(injectStaticSnippets(htmlText, nonce), nonce), {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+async function fetchStaticShell(env, pathname) {
+  const res = await env.ASSETS.fetch(new Request(new URL(pathname, "https://skyjrat.com"), { method: "GET" }));
+  if (!res.ok) throw new Error(`static shell ${pathname} returned ${res.status}`);
+  return res.text();
+}
+
+async function serve404(req, env, nonce) {
+  if (!env.ASSETS) return new Response("internal error (assets binding missing)", { status: 500 });
+  const res = await env.ASSETS.fetch(new Request(new URL("/404.html", req.url), { method: "GET" }));
+  const stamped = injectNonce(injectStaticSnippets(await res.text(), nonce), nonce);
+  return new Response(stamped, {
+    status: 404,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+function renderProjects(rows) {
+  if (!rows.length) return '<p class="muted">Projects are being written up.</p>';
+  return rows
+    .map((pr) => {
+      const tags = String(pr.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+      const link = isSafeUrl(pr.url)
+        ? `<a class="card-link" href="${escapeHtml(pr.url)}">View project <span class="arrow" aria-hidden="true">→</span></a>`
+        : "";
+      return (
+        `<article class="card reveal"><h3>${escapeHtml(pr.title)}</h3><p>${escapeHtml(pr.blurb)}</p>` +
+        (tags.length ? `<div class="tags">${tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}</div>` : "") +
+        link +
+        `</article>`
+      );
+    })
+    .join("");
+}
+
+function renderPostList(rows) {
+  if (!rows.length) {
+    return '<li class="post-empty">Nothing here yet — posts will appear here as I write them.</li>';
+  }
+  return rows
+    .map((po) => {
+      const date = `${escapeHtml(formatPostDate(po.date))} · ${readingMinutes(po.body)} min`;
+      return (
+        `<li><a class="post reveal" href="/posts/${escapeHtml(po.slug)}">` +
+        `<span class="post-date">${date}</span>` +
+        `<span class="post-title">${escapeHtml(po.title)}</span>` +
+        (po.excerpt ? `<span class="post-excerpt">${escapeHtml(po.excerpt)}</span>` : "") +
+        `</a></li>`
+      );
+    })
+    .join("");
+}
+
+async function handleHome(req, env, nonce) {
+  if (req.method === "HEAD") return new Response(null, { status: 200 });
+  if (req.method !== "GET") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+  if (!env.ASSETS) return new Response("internal error (assets binding missing)", { status: 500 });
+  if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
+  try {
+    await ensureSchema(env.DB);
+    await ensureSeed(env.DB);
+    const [projectsRes, postsRes] = await Promise.all([
+      env.DB.prepare("SELECT slug, title, blurb, tags, url, sort_order FROM projects WHERE visible = 1 ORDER BY sort_order ASC, slug ASC").all(),
+      env.DB.prepare("SELECT slug, title, excerpt, date, body FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
+    ]);
+    const shell = await fetchStaticShell(env, "/");
+    const rendered = shell
+      .replace("<!--PROJECTS-->", renderProjects(projectsRes.results))
+      .replace("<!--POSTS-->", renderPostList(postsRes.results));
+    homeCache = { html: rendered, at: Date.now() };
+    return stampedResponse(rendered, nonce);
+  } catch (err) {
+    console.error("home render failed:", err);
+    if (homeCache) return stampedResponse(homeCache.html, nonce); // stale beats 503
+    return new Response("temporarily unavailable", { status: 503 });
+  }
+}
+
+function renderPostNav(prev, next) {
+  if (!prev && !next) return "";
+  const link = (po, label, cls) =>
+    `<a class="post-nav-link${cls ? " " + cls : ""}" href="/posts/${escapeHtml(po.slug)}">` +
+    `<span class="post-nav-label">${label}</span>` +
+    `<span class="post-nav-title">${escapeHtml(po.title)}</span></a>`;
+  return (
+    `<nav class="post-nav" aria-label="More writing">` +
+    (prev ? link(prev, "← Newer", "") : "") +
+    (next ? link(next, "Older →", "next") : "") +
+    `</nav>`
+  );
+}
+
+function postPage(post, prev, next, nonce, bodyHtml, minutes) {
+  const desc = post.excerpt || post.title;
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(post.title)} — skyjrat</title>
+  <meta name="description" content="${escapeHtml(desc)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="skyjrat" />
+  <meta property="og:title" content="${escapeHtml(post.title)}" />
+  <meta property="og:description" content="${escapeHtml(desc)}" />
+  <meta property="og:url" content="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
+  <meta property="og:image" content="https://skyjrat.com/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="skyjrat — projects &amp; writing" />
+  <link rel="canonical" href="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
+  <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  ${THEME_SCRIPT(nonce)}
+  <script src="/js/main.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="nav container" aria-label="Primary">
+      <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
+      <div class="nav-right">
+        <ul class="nav-links">
+          <li><a href="/#about">About</a></li>
+          <li><a href="/#projects">Projects</a></li>
+          <li><a href="/#writing">Writing</a></li>
+          <li><a href="/#find-me">Find me</a></li>
+        </ul>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
+          <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>
+          </svg>
+          <svg class="icon icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="section">
+      <div class="container container-prose">
+        <a class="back-link" href="/#writing">← all writing</a>
+        <article class="prose">
+          <h1>${escapeHtml(post.title)}</h1>
+          <p class="post-date"><time datetime="${escapeHtml(post.date)}">${escapeHtml(formatPostDate(post.date))}</time> · ${minutes} min read</p>
+          ${bodyHtml}
+        </article>
+        ${renderPostNav(prev, next)}
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>© <span id="year"></span> skyjrat. Built by hand with plain HTML, CSS &amp; JS.</p>
+      <a href="/admin">admin</a>
+      <a href="/#writing">All writing →</a>
+    </div>
+  </footer>
+  ${TRACK_SCRIPT(nonce)}
+</body>
+</html>`;
+}
+
+async function handlePost(req, env, nonce) {
+  const p = new URL(req.url).pathname;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+  const m = p.match(/^\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:\.html)?$/);
+  if (!m) return serve404(req, env, nonce);
+  const slug = m[1];
+  if (p.endsWith(".html")) {
+    const to = new URL(`/posts/${slug}`, req.url);
+    to.search = new URL(req.url).search;
+    return new Response(null, { status: 301, headers: { location: to.toString() } });
+  }
+  if (req.method === "HEAD") return new Response(null, { status: 200 });
+  if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
+  try {
+    await ensureSchema(env.DB);
+    await ensureSeed(env.DB);
+    const [post, listRes] = await Promise.all([
+      env.DB.prepare("SELECT slug, title, excerpt, date, body FROM posts WHERE slug = ? AND status = 'published'").bind(slug).first(),
+      env.DB.prepare("SELECT slug, title, date FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
+    ]);
+    if (!post) return serve404(req, env, nonce);
+    const idx = listRes.results.findIndex((r) => r.slug === slug);
+    const prev = idx > 0 ? listRes.results[idx - 1] : null;
+    const next = idx >= 0 && idx < listRes.results.length - 1 ? listRes.results[idx + 1] : null;
+    postCache.set(slug, { post, prev, next });
+    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body), readingMinutes(post.body)), nonce), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  } catch (err) {
+    console.error(`post render failed for ${slug}:`, err);
+    const cached = postCache.get(slug);
+    if (cached) {
+      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body), readingMinutes(cached.post.body)), nonce), {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response("temporarily unavailable", { status: 503 });
+  }
+}
+
+function formatRfc822(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return new Date().toUTCString().replace("GMT", "+0000");
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  return d.toUTCString().replace("GMT", "+0000");
+}
+
+async function handleFeed(req, env) {
+  if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
+  try {
+    await ensureSchema(env.DB);
+    await ensureSeed(env.DB);
+    const res = await env.DB.prepare("SELECT slug, title, excerpt, date FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all();
+    const items = res.results
+      .map((po) => `    <item>\n      <title>${escapeHtml(po.title)}</title>\n      <link>https://skyjrat.com/posts/${escapeHtml(po.slug)}</link>\n      <guid isPermaLink="true">https://skyjrat.com/posts/${escapeHtml(po.slug)}</guid>\n      <pubDate>${formatRfc822(po.date)}</pubDate>\n      <description>${escapeHtml(po.excerpt || po.title)}</description>\n    </item>`)
+      .join("\n");
+    const body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>skyjrat</title>\n    <link>https://skyjrat.com/</link>\n    <description>Projects and writing.</description>\n    <language>en</language>\n    <lastBuildDate>${formatRfc822(res.results[0]?.date)}</lastBuildDate>\n    <atom:link href="https://skyjrat.com/feed.xml" rel="self" type="application/rss+xml" />\n${items ? items + "\n" : ""}  </channel>\n</rss>`;
+    return new Response(body, { headers: { "content-type": "application/rss+xml; charset=utf-8" } });
+  } catch (err) {
+    console.error("feed render failed:", err);
+    return new Response("temporarily unavailable", { status: 503 });
+  }
+}
+
+async function handleSitemap(req, env) {
+  if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
+  try {
+    await ensureSchema(env.DB);
+    await ensureSeed(env.DB);
+    const res = await env.DB.prepare("SELECT slug, date FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all();
+    const latest = res.results[0]?.date;
+    const home = latest ? `  <url>\n    <loc>https://skyjrat.com/</loc>\n    <lastmod>${escapeHtml(latest)}</lastmod>\n  </url>` : "  <url>\n    <loc>https://skyjrat.com/</loc>\n  </url>";
+    const posts = res.results
+      .map((po) => `  <url>\n    <loc>https://skyjrat.com/posts/${escapeHtml(po.slug)}</loc>\n    <lastmod>${escapeHtml(po.date)}</lastmod>\n  </url>`)
+      .join("\n");
+    const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${home}\n${posts}\n</urlset>`;
+    return new Response(body, { headers: { "content-type": "application/xml; charset=utf-8" } });
+  } catch (err) {
+    console.error("sitemap render failed:", err);
+    return new Response("temporarily unavailable", { status: 503 });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Login / logout handlers
 // ---------------------------------------------------------------------------
 
@@ -1022,6 +1505,14 @@ export default {
         res = await handleTrack(req, env);
       } else if (p === "/contact") {
         res = await handleContact(req, env);
+      } else if (p === "/" || p === "/index.html") {
+        res = await handleHome(req, env, nonce);
+      } else if (p === "/feed.xml") {
+        res = await handleFeed(req, env);
+      } else if (p === "/sitemap.xml") {
+        res = await handleSitemap(req, env);
+      } else if (p.startsWith("/posts/")) {
+        res = await handlePost(req, env, nonce);
       } else if (req.method !== "GET" && req.method !== "HEAD") {
         // Static assets are read-only; don't forward writes to the platform.
         res = new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
@@ -1075,6 +1566,10 @@ export {
   injectNonce,
   injectStaticSnippets,
   issueSession,
+  formatPostDate,
+  isSafeUrl,
+  readingMinutes,
+  renderMarkdown,
   validateContact,
   normalizeTrackPath,
   trackAllowed,
