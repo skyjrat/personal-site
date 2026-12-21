@@ -30,6 +30,7 @@ import {
   renderMarkdown,
   validateContact,
   validateProject,
+  validatePost,
   slugify,
   verifyPassword,
 } from "../src/worker.js";
@@ -313,7 +314,13 @@ class RouterDB {
           db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
           return { success: true, meta: { changes: 1 } };
         }
-        if (sql.startsWith("INSERT INTO projects")) {
+        if (sql.startsWith("INSERT INTO posts")) {
+          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
+        } else if (sql.startsWith("UPDATE posts SET slug")) {
+          const row = db.posts.get(a[7]);
+          if (row) { db.posts.delete(a[7]); db.posts.set(a[0], { ...row, slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], updated_at: a[6] }); }
+        } else if (sql.startsWith("DELETE FROM posts WHERE slug")) db.posts.delete(a[0]);
+        else if (sql.startsWith("INSERT INTO projects")) {
           db.projects.set(a[0], { slug: a[0], title: a[1], blurb: a[2], tags: a[3], url: a[4], sort_order: a[5], visible: a[6], updated_at: a[7] });
         } else if (sql.startsWith("UPDATE projects SET")) {
           const row = db.projects.get(a[7]);
@@ -355,6 +362,9 @@ class RouterDB {
         if (sql.startsWith("SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects WHERE slug")) {
           return db.projects.get(a[0]) || null;
         }
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body, status, created_at, updated_at FROM posts WHERE slug")) {
+          return db.posts.get(a[0]) || null;
+        }
         if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts WHERE slug")) {
           const row = db.posts.get(a[0]);
           return row && row.status === "published" ? row : null;
@@ -381,6 +391,11 @@ class RouterDB {
             results: [...db.projects.values()]
               .filter((r) => r.visible === 1)
               .sort((x, y) => x.sort_order - y.sort_order || x.slug.localeCompare(y.slug)),
+          };
+        }
+        if (sql.startsWith("SELECT slug, title, excerpt, date, status, created_at, updated_at FROM posts ORDER BY")) {
+          return {
+            results: [...db.posts.values()].sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
           };
         }
         if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts")) {
@@ -967,5 +982,100 @@ test("projects create with invalid input re-renders the form with errors and sav
   }, cookie));
   assert.equal(res.status, 200);
   assert.match(await res.text(), /class="form-errors"/);
-  assert.equal(db.projects.size, 0);
+  assert.equal(db.projects.size, 1); // only the seeded "This site" project
+});
+
+// ---------------------------------------------------------------------------
+// Posts admin (Phase 3)
+// ---------------------------------------------------------------------------
+
+test("validatePost accepts good input, derives slugs and defaults to draft", () => {
+  const ok = validatePost({ title: "A New Post", slug: "", date: "2026-12-25", excerpt: "Teaser.", body: "# Hi\n\nText.", status: "published" });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.slug, "a-new-post");
+  assert.equal(ok.value.status, "published");
+  const draft = validatePost({ title: "T", slug: "t", date: "2026-01-31", body: "body" });
+  assert.equal(draft.ok, true);
+  assert.equal(draft.value.status, "draft");
+});
+
+test("validatePost rejects bad dates, empty bodies, bad slugs and oversized fields", () => {
+  const base = { title: "T", slug: "ok", date: "2026-12-01", body: "body" };
+  assert.equal(validatePost({ ...base, date: "2026-02-30" }).ok, false);
+  assert.equal(validatePost({ ...base, date: "01/12/2026" }).ok, false);
+  assert.equal(validatePost({ ...base, body: "   " }).ok, false);
+  assert.equal(validatePost({ ...base, slug: "Bad Slug" }).ok, false);
+  assert.equal(validatePost({ ...base, excerpt: "x".repeat(301) }).ok, false);
+});
+
+test("unauthenticated /admin/posts redirects to login", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/admin/posts");
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get("location"), /\/admin\/login$/);
+});
+
+test("posts CRUD: draft stays hidden, publish goes live, published slug locks, delete works", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+
+  const created = await call(env, "/admin/posts", postForm({
+    title: "My Draft Post", slug: "", date: "2026-12-20", excerpt: "WIP.", body: "Hello **draft** world.", status: "draft",
+  }, cookie));
+  assert.equal(created.status, 303);
+  assert.equal(db.posts.get("my-draft-post").status, "draft");
+  // Drafts are invisible publicly.
+  assert.equal((await call(env, "/posts/my-draft-post")).status, 404);
+
+  // Rename the slug while still a draft.
+  const renamed = await call(env, "/admin/posts/my-draft-post", postForm({
+    title: "My Draft Post", slug: "renamed-draft", date: "2026-12-20", excerpt: "WIP.", body: "Hello **draft** world.", status: "draft",
+  }, cookie));
+  assert.equal(renamed.status, 303);
+  assert.equal(db.posts.has("my-draft-post"), false);
+  assert.equal(db.posts.get("renamed-draft").status, "draft");
+
+  // Publish it (still a draft at save time, so the slug may change here too —
+  // keep it, then prove the lock on the *next* edit).
+  const published = await call(env, "/admin/posts/renamed-draft", postForm({
+    title: "My Draft Post", slug: "renamed-draft", date: "2026-12-20", excerpt: "WIP.", body: "Hello **draft** world.", status: "published",
+  }, cookie));
+  assert.equal(published.status, 303);
+  assert.equal(db.posts.get("renamed-draft").status, "published");
+  const relock = await call(env, "/admin/posts/renamed-draft", postForm({
+    title: "My Draft Post", slug: "attempted-rename", date: "2026-12-20", excerpt: "WIP.", body: "Hello **draft** world.", status: "published",
+  }, cookie));
+  assert.equal(relock.status, 303);
+  assert.equal(db.posts.get("renamed-draft").status, "published");
+  assert.equal(db.posts.has("attempted-rename"), false);
+  const live = await call(env, "/posts/renamed-draft");
+  assert.equal(live.status, 200);
+  assert.match(await live.text(), /<strong>draft<\/strong>/);
+
+  // Edit page for a published post shows a disabled slug input.
+  const editHtml = await (await call(env, "/admin/posts/renamed-draft/edit", { headers: { cookie } })).text();
+  assert.match(editHtml, /<input type="text" value="renamed-draft" disabled \/>/);
+
+  const deleted = await call(env, "/admin/posts/renamed-draft/delete", postForm({}, cookie));
+  assert.equal(deleted.status, 303);
+  assert.equal(db.posts.has("renamed-draft"), false);
+  assert.equal((await call(env, "/posts/renamed-draft")).status, 404);
+});
+
+test("posts create with duplicate slug or invalid input re-renders the form and saves nothing", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const dup = await call(env, "/admin/posts", postForm({
+    title: "Hello Again", slug: "hello", date: "2026-12-02", body: "x", status: "published",
+  }, cookie));
+  assert.equal(dup.status, 200);
+  assert.match(await dup.text(), /already exists/);
+  assert.equal(db.posts.size, 1); // only the seeded hello post
+
+  const bad = await call(env, "/admin/posts", postForm({
+    title: "", slug: "BAD", date: "2026-13-01", body: "",
+  }, cookie));
+  assert.equal(bad.status, 200);
+  assert.match(await bad.text(), /class="form-errors"/);
+  assert.equal(db.posts.size, 1);
 });

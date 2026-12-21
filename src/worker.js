@@ -10,6 +10,7 @@
      /admin/login     → password login (public form, rate-limited)
      /admin/logout    → ends the session
      /admin/projects  → projects CRUD (session required)
+     /admin/posts     → posts CRUD (session required)
      /hub          → legacy name — 301-redirects to the matching /admin path
      /track        → privacy-friendly view tracking (public pixel, flood-valved)
 
@@ -994,6 +995,7 @@ function adminPage(s, nonce) {
     <div class="nav-right">
       <span class="nav-badge">private</span>
       <a href="/admin/projects" class="nav-projects-link">Projects</a>
+      <a href="/admin/posts" class="nav-projects-link">Writing</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
         <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>
@@ -1170,6 +1172,7 @@ function adminShell(title, body, nonce, active) {
       <span class="nav-badge">private</span>
       ${nav("/admin", "Traffic")}
       ${nav("/admin/projects", "Projects")}
+      ${nav("/admin/posts", "Writing")}
       <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
     </div>
   </nav>
@@ -1294,6 +1297,185 @@ async function handleProjects(req, url, env, nonce) {
       .bind(checked.value.title, checked.value.blurb, checked.value.tags, checked.value.url, checked.value.sort_order, checked.value.visible ? 1 : 0, Date.now(), slug).run();
     homeCache = null;
     return redirectToProjects(req);
+  }
+  return new Response("Not found", { status: 404 });
+}
+
+// ---------------------------------------------------------------------------
+// Posts admin (Phase 3) — CRUD behind the existing session gate in
+// handleAdmin(), mirroring handleProjects(). Bodies are Markdown, stored
+// as text and rendered by renderMarkdown(). A post's slug can be changed
+// while it is a draft, but locks permanently once published, so live
+// URLs never break.
+// ---------------------------------------------------------------------------
+
+function validatePost(data, { isNew = true } = {}) {
+  const fields = {
+    title: String(data.title ?? "").trim(),
+    slug: String(data.slug ?? "").trim().toLowerCase(),
+    date: String(data.date ?? "").trim(),
+    excerpt: String(data.excerpt ?? "").trim(),
+    body: String(data.body ?? ""),
+    status: String(data.status ?? "").toLowerCase() === "published" ? "published" : "draft",
+  };
+  const errors = [];
+  if (!fields.title) errors.push("Title is required.");
+  else if (fields.title.length > 120) errors.push("Title must be 120 characters or fewer.");
+  if (isNew && !fields.slug) fields.slug = slugify(fields.title);
+  if (!SLUG_RE.test(fields.slug)) {
+    errors.push("Slug must start with a letter or number and contain only lowercase letters, numbers, hyphens, or underscores (max 64 characters).");
+  }
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fields.date);
+  let dateOk = false;
+  if (dm) {
+    const d = new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])));
+    dateOk = d.getUTCFullYear() === Number(dm[1]) && d.getUTCMonth() === Number(dm[2]) - 1 && d.getUTCDate() === Number(dm[3]);
+  }
+  if (!dateOk) errors.push("Date must be a real calendar date in YYYY-MM-DD form.");
+  if (fields.excerpt.length > 300) errors.push("Excerpt must be 300 characters or fewer.");
+  if (!fields.body.trim()) errors.push("Body is required.");
+  else if (fields.body.length > 50000) errors.push("Body must be 50,000 characters or fewer.");
+  if (errors.length) return { ok: false, errors, fields };
+  return { ok: true, fields, value: { ...fields } };
+}
+
+async function listPostsAdmin(env) {
+  const res = await env.DB.prepare(
+    "SELECT slug, title, excerpt, date, status, created_at, updated_at FROM posts ORDER BY date DESC, slug ASC"
+  ).all();
+  return res.results || [];
+}
+
+async function getPostAdmin(env, slug) {
+  return env.DB.prepare(
+    "SELECT slug, title, excerpt, date, body, status, created_at, updated_at FROM posts WHERE slug = ?"
+  ).bind(slug).first();
+}
+
+function postsListPage(rows, nonce) {
+  const items = rows.length
+    ? rows.map((po) => `<li class="admin-row">
+      <div class="admin-row-main">
+        <strong>${escapeHtml(po.title)}</strong>
+        <span class="mono">/posts/${escapeHtml(po.slug)}</span>
+        <span class="muted">${escapeHtml(po.date)}</span>
+        <span class="status-badge status-${po.status}">${po.status}</span>
+      </div>
+      <div class="admin-row-actions">
+        <a class="btn btn-ghost" href="/admin/posts/${encodeURIComponent(po.slug)}/edit">Edit</a>
+        <form method="post" action="/admin/posts/${encodeURIComponent(po.slug)}/delete" class="inline-form js-confirm" data-confirm="Delete post \"${escapeHtml(po.title)}\"? This cannot be undone."><button class="btn btn-ghost" type="submit">Delete</button></form>
+      </div>
+    </li>`).join("")
+    : `<li class="muted">No posts yet — write the first one.</li>`;
+  return adminShell("skyjrat — writing", `<div class="section-head">
+      <h1 class="section-title">Writing</h1>
+      <a class="btn btn-primary" href="/admin/posts/new">New post</a>
+    </div>
+    <ul class="admin-list">${items}</ul>
+    <p><a href="/admin">← back to traffic</a></p>
+    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/posts");
+}
+
+function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
+  const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
+  const f = (label, control, hint) => `<div class="field"><label>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
+  return adminShell(
+    `skyjrat — ${mode === "new" ? "new post" : "edit post"}`,
+    `<h1 class="section-title">${mode === "new" ? "New post" : "Edit post"}</h1>
+    ${errHtml}
+    <form class="admin-form" method="post" action="${mode === "new" ? "/admin/posts" : "/admin/posts/" + encodeURIComponent(fields.slug)}">
+      ${f("Title", `<input type="text" name="title" value="${escapeHtml(fields.title ?? "")}" required />`)}
+      ${f("Slug", slugLocked ? `<input type="text" value="${escapeHtml(fields.slug)}" disabled />` : `<input type="text" name="slug" value="${escapeHtml(fields.slug ?? "")}" />`, slugLocked ? "Published slugs are permanent — this URL never changes." : "Leave blank to derive it from the title. Changeable while this post is a draft.")}
+      ${f("Date", `<input type="date" name="date" value="${escapeHtml(fields.date ?? "")}" required />`)}
+      ${f("Excerpt", `<textarea name="excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.")}
+      ${f("Body (Markdown)", `<textarea name="body" rows="16" class="mono" required>${escapeHtml(fields.body ?? "")}</textarea>`, "Markdown: # headings, **bold**, `code`, fenced code blocks, lists, blockquotes, tables, links. Raw HTML is escaped, not rendered.")}
+      <div class="field"><label>Status</label>
+        <label class="check-row"><input type="radio" name="status" value="draft" ${fields.status !== "published" ? "checked" : ""} /> Draft — only visible here</label>
+        <label class="check-row"><input type="radio" name="status" value="published" ${fields.status === "published" ? "checked" : ""} /> Published — live on the site</label>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit">${mode === "new" ? "Create post" : "Save changes"}</button>
+        <a class="btn btn-ghost" href="/admin/posts">Cancel</a>
+      </div>
+    </form>`,
+    nonce,
+    "/admin/posts"
+  );
+}
+
+async function readPostForm(req) {
+  try {
+    const fd = await req.formData();
+    const data = {};
+    for (const key of ["title", "slug", "date", "excerpt", "body", "status"]) data[key] = fd.get(key) ?? "";
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+const redirectToPosts = (req) => new Response(null, { status: 303, headers: { location: new URL("/admin/posts", req.url).href } });
+
+async function handlePosts(req, url, env, nonce) {
+  const p = url.pathname;
+  const slugRe = /^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)$/;
+  const editMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/edit$/);
+  const deleteMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/delete$/);
+  if (p === "/admin/posts" && req.method === "GET") {
+    return postsListPage(await listPostsAdmin(env), nonce);
+  }
+  if (p === "/admin/posts/new" && req.method === "GET") {
+    return postFormPage({ mode: "new", slugLocked: false, fields: { title: "", slug: "", date: new Date().toISOString().slice(0, 10), excerpt: "", body: "", status: "draft" } }, nonce);
+  }
+  if (p === "/admin/posts" && req.method === "POST") {
+    const data = await readPostForm(req);
+    if (!data) return new Response("Bad request", { status: 400 });
+    const checked = validatePost(data, { isNew: true });
+    if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce);
+    if (await getPostAdmin(env, checked.value.slug)) {
+      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
+    }
+    const now = Date.now();
+    try {
+      await env.DB.prepare("INSERT INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, now, now).run();
+    } catch {
+      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`Could not create post "${checked.value.slug}" — it may already exist.`] }, nonce);
+    }
+    homeCache = null;
+    return redirectToPosts(req);
+  }
+  if (editMatch && req.method === "GET") {
+    const post = await getPostAdmin(env, editMatch[1]);
+    if (!post) return new Response("Not found", { status: 404 });
+    return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, body: post.body, status: post.status } }, nonce);
+  }
+  if (deleteMatch && req.method === "POST") {
+    await env.DB.prepare("DELETE FROM posts WHERE slug = ?").bind(deleteMatch[1]).run();
+    homeCache = null;
+    postCache.delete(deleteMatch[1]);
+    return redirectToPosts(req);
+  }
+  if (slugRe.test(p) && req.method === "POST") {
+    const slug = slugRe.exec(p)[1];
+    const existing = await getPostAdmin(env, slug);
+    if (!existing) return new Response("Not found", { status: 404 });
+    const data = await readPostForm(req);
+    if (!data) return new Response("Bad request", { status: 400 });
+    const locked = existing.status === "published";
+    const checked = validatePost({ ...data, slug: locked ? existing.slug : data.slug }, { isNew: false });
+    if (!checked.ok) {
+      return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce);
+    }
+    if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
+      return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
+    }
+    await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ? WHERE slug = ?")
+      .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), slug).run();
+    homeCache = null;
+    postCache.delete(slug);
+    postCache.delete(checked.value.slug);
+    return redirectToPosts(req);
   }
   return new Response("Not found", { status: 404 });
 }
@@ -1634,6 +1816,10 @@ async function handleAdmin(req, url, env, nonce) {
     return json({ error: "admin panel is unavailable (database binding missing)" }, 503);
   }
   await ensureSchema(env.DB);
+  // Seed on first admin visit too, so the panel shows the initial content
+  // even if no public page has been requested yet (marker-guarded, no-op
+  // after the first successful seed).
+  await ensureSeed(env.DB);
 
   if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce);
   if (p === "/admin/login" && req.method === "HEAD") {
@@ -1669,6 +1855,9 @@ async function handleAdmin(req, url, env, nonce) {
   }
   if (p === "/admin/projects" || p.startsWith("/admin/projects/")) {
     return await handleProjects(req, url, env, nonce);
+  }
+  if (p === "/admin/posts" || p.startsWith("/admin/posts/")) {
+    return await handlePosts(req, url, env, nonce);
   }
   return new Response("Not found", { status: 404 });
 }
@@ -1784,6 +1973,7 @@ export {
   renderMarkdown,
   validateContact,
   validateProject,
+  validatePost,
   slugify,
   normalizeTrackPath,
   trackAllowed,
