@@ -29,7 +29,6 @@
    private content (currently just this page) is produced by code, not
    exposed as files.
 
-   Next phases: the editor, private pages, export.
    ===================================================================== */
 
 // ---------------------------------------------------------------------------
@@ -396,7 +395,7 @@ function bucketReferrer(raw, ownHost) {
 function normalizeTrackPath(raw) {
   if (typeof raw !== "string" || raw.length > 200 || !raw.startsWith("/")) return "/";
   if (raw === "/") return "/";
-  const m = raw.match(/^\/posts\/([A-Za-z0-9][A-Za-z0-9-]*)(?:\.html)?$/);
+  const m = raw.match(/^\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:\.html)?$/);
   if (m) return "/posts/" + m[1];
   return "/404";
 }
@@ -720,12 +719,22 @@ function adminPage(s, nonce) {
     fetch("/admin/logout", { method: "POST" }).then(function () { location.href = "/"; });
   });
   var t = document.getElementById("theme-toggle");
-  if (t) t.addEventListener("click", function () {
-    var d = document.documentElement;
-    var next = d.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    d.setAttribute("data-theme", next);
-    try { localStorage.setItem("theme", next); } catch (e) {}
-  });
+  if (t) {
+    var root = document.documentElement;
+    function syncThemeLabel() {
+      t.setAttribute(
+        "aria-label",
+        root.getAttribute("data-theme") === "dark" ? "Switch to light theme" : "Switch to dark theme"
+      );
+    }
+    t.addEventListener("click", function () {
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("theme", next); } catch (e) {}
+      syncThemeLabel();
+    });
+    syncThemeLabel();
+  }
 </script>`,
       nonce
     )

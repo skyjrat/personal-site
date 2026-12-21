@@ -476,6 +476,8 @@ test("normalizeTrackPath only records home and /posts/<slug>", () => {
   assert.equal(normalizeTrackPath("/posts/hello"), "/posts/hello");
   assert.equal(normalizeTrackPath("/posts/hello.html"), "/posts/hello"); // clean-URL form
   assert.equal(normalizeTrackPath("/posts/My-Post-2"), "/posts/My-Post-2");
+  assert.equal(normalizeTrackPath("/posts/my_post"), "/posts/my_post");
+  assert.equal(normalizeTrackPath("/posts/_leading"), "/404");
   assert.equal(normalizeTrackPath("/admin"), "/404"); // spoofed admin traffic
   assert.equal(normalizeTrackPath("/css/styles.css"), "/404");
   assert.equal(normalizeTrackPath("/no-such-page"), "/404");

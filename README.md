@@ -12,7 +12,7 @@ A personal website served by one Cloudflare Worker:
 
 ## Deploy
 
-Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (unit tests for the Worker helpers — a failure blocks the deploy), and deploys via `npm run deploy`. Nothing else to do.
+Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (unit tests for the Worker helpers — a failure blocks the deploy), deploys via `npm run deploy`, and then smoke-tests the live site ([`scripts/smoke.sh`](scripts/smoke.sh)) — a failure there flags the deploy in the workflow run. Nothing else to do.
 
 ```sh
 git add -A && git commit -m "changes" && git push

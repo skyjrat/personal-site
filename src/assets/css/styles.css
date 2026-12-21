@@ -495,7 +495,6 @@ html[data-theme="dark"] .icon-moon { display: none; }
 .hero .fade-up:nth-child(1) { animation-delay: 0.05s; }
 .hero .fade-up:nth-child(2) { animation-delay: 0.14s; }
 .hero .fade-up:nth-child(3) { animation-delay: 0.23s; }
-.hero .fade-up:nth-child(4) { animation-delay: 0.32s; }
 
 /* Only hide "reveal" elements once main.js has armed the observer
    (reveal-ready) — if the script fails to load, content stays visible

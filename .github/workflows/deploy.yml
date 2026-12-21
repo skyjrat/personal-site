@@ -42,3 +42,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Catch a broken deploy immediately rather than on the next visit.
+      # (Records one "/" pageview in the analytics — see scripts/smoke.sh.)
+      - name: Smoke-test the live deployment
+        run: ./scripts/smoke.sh
+        env:
+          SMOKE_BASE_URL: https://skyjrat.com
