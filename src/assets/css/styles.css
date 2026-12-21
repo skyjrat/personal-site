@@ -1330,3 +1330,9 @@ html[data-theme="dark"] .status-published {
   color: var(--bg);
   background: var(--accent);
 }
+
+.preview-banner .preview-back {
+  color: inherit;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}

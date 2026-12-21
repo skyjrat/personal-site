@@ -1356,3 +1356,15 @@ test("wrangler.jsonc parses and declares exactly one IMAGES R2 binding", async (
   assert.deepEqual(cfg.d1_databases.map((d) => d.binding), ["DB"]);
   assert.deepEqual(cfg.r2_buckets, [{ binding: "IMAGES", bucket_name: "personal-site-images" }]);
 });
+
+test("preview banner links back to the edit screen (or form for unsaved posts)", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const saved = await (await call(env, "/admin/posts/hello/preview", { headers: { cookie } })).text();
+  assert.match(saved, /<a class="preview-back" href="\/admin\/posts\/hello\/edit">← Back to edit<\/a>/);
+
+  const unsaved = await call(env, "/admin/posts", postForm({
+    title: "Unsaved", slug: "unsaved", date: "2026-12-22", excerpt: "", body: "x.", status: "draft", action: "preview",
+  }, cookie));
+  assert.match(await unsaved.text(), /<a class="preview-back" href="\/admin\/posts\/new">← Back to the form<\/a>/);
+});

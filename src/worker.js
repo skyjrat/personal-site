@@ -1451,10 +1451,10 @@ async function readPostForm(req) {
 // gate, with a banner and noindex so drafts never leak into search.
 // Works for saved posts (GET .../preview) and for unsaved form input
 // (POST with action=preview), without writing anything to D1.
-function previewPostPage(post, nonce, note) {
+function previewPostPage(post, nonce, note, backHref, backLabel) {
   const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body));
   const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
-  const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)}</div>`);
+  const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)} <a class="preview-back" href="${escapeHtml(backHref)}">${escapeHtml(backLabel)}</a></div>`);
   return new Response(injectNonce(withBanner, nonce), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
@@ -1477,7 +1477,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validatePost(data, { isNew: true });
     if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce);
-    if (data.action === "preview") return previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.");
+    if (data.action === "preview") return previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.", "/admin/posts/new", "← Back to the form");
     if (await getPostAdmin(env, checked.value.slug)) {
       return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
@@ -1499,7 +1499,7 @@ async function handlePosts(req, url, env, nonce) {
   if (previewMatch && req.method === "GET") {
     const post = await getPostAdmin(env, previewMatch[1]);
     if (!post) return new Response("Not found", { status: 404 });
-    return previewPostPage(post, nonce, post.status === "published" ? "Preview of a published post — the public URL shows the same page." : "Draft preview — this post is not visible on the public site yet.");
+    return previewPostPage(post, nonce, post.status === "published" ? "Preview of a published post — the public URL shows the same page." : "Draft preview — this post is not visible on the public site yet.", `/admin/posts/${encodeURIComponent(post.slug)}/edit`, "← Back to edit");
   }
   if (deleteMatch && req.method === "POST") {
     await env.DB.prepare("DELETE FROM posts WHERE slug = ?").bind(deleteMatch[1]).run();
@@ -1518,7 +1518,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!checked.ok) {
       return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce);
     }
-    if (data.action === "preview") return previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.");
+    if (data.action === "preview") return previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.", `/admin/posts/${encodeURIComponent(slug)}/edit`, "← Back to edit");
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
       return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
