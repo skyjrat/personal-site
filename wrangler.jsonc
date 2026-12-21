@@ -7,9 +7,9 @@
     "directory": "./src/assets",
     "binding": "ASSETS",
     // Every request (including static assets) passes through the Worker so it
-    // can attach security headers (CSP etc.) to public responses too. Public
-    // requests are forwarded to the assets platform and never touch D1; the
-    // per-request Worker cost is a sub-millisecond forward.
+    // can attach security headers (CSP etc.) to public responses too. Plain
+    // static assets are forwarded to the assets platform; /, /posts/*,
+    // /feed.xml and /sitemap.xml are rendered by the Worker from D1.
     "run_worker_first": true,
     // Unknown paths serve the styled src/assets/404.html asset with a 404.
     "not_found_handling": "404-page"

@@ -2,6 +2,7 @@
    Personal site — behavior
    - Theme toggle (persists to localStorage, follows system otherwise)
    - Reveal-on-scroll for cards/posts (IntersectionObserver)
+   - Contact form (POSTs to /contact)
    - Footer year
    ===================================================================== */
 

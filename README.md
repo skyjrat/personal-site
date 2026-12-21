@@ -4,15 +4,15 @@
 
 A personal website served by one Cloudflare Worker:
 
-- `/` — the public site (plain HTML/CSS/JS static assets, no frameworks, no build step, zero dependencies)
-- `/admin` — a private admin panel behind a password: sessions, rate limiting, and an analytics dashboard in a D1 database (`/hub` 301-redirects here — the old name)
+- `/` — the public site: a static HTML/CSS/JS shell (no frameworks, no build step, zero dependencies) whose Projects and Writing sections are rendered from D1
+- `/admin` — a private admin hub behind a password: sessions, rate limiting, an analytics dashboard (`/admin/traffic`), and CRUD for projects and posts (`/hub` 301-redirects here — the old name)
 - `/track` — the analytics pixel (one same-origin POST per public page load)
-- `/posts/*.html` — self-hosted post pages (hand-written HTML, no build step)
+- `/posts/<slug>` — post pages rendered by the Worker from D1 (Markdown bodies, images in R2); `*.html` URLs 301 to the clean form
 - unknown paths — a styled 404 page (tracked, so it doubles as a "people are looking for X" signal)
 
 ## Deploy
 
-Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (unit tests for the Worker helpers — a failure blocks the deploy), deploys via `npm run deploy`, and then smoke-tests the live site ([`scripts/smoke.sh`](scripts/smoke.sh)) — a failure there flags the deploy in the workflow run. Nothing else to do.
+Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (the full suite: Worker helpers, router integration, generated-script parsing, and config checks — a failure blocks the deploy), deploys via `npm run deploy`, and then smoke-tests the live site ([`scripts/smoke.sh`](scripts/smoke.sh)) — a failure there flags the deploy in the workflow run. Nothing else to do.
 
 ```sh
 git add -A && git commit -m "changes" && git push
@@ -36,14 +36,14 @@ Notes:
 
 - Everything works locally, including the admin panel — but against a **local D1 simulation**. The gitignored `wrangler.dev.jsonc` uses a fake database id and `remote: false`, so local dev never touches the production database.
 - The admin panel password for local dev lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. The example template ships with a local-only password (`local-dev-only-change-me`); to use a different one, regenerate the three `PW_*` values (one-liner below, substituting your local password) and paste them in.
-- The worker auto-creates the schema on first request (individual `IF NOT EXISTS` statements, never `db.batch()` — that path proved flaky in miniflare/workerd), so `db:init` is just a pre-warm; a fresh local database self-initialises on first `/track` or `/admin` hit.
+- The worker auto-creates the schema on first request (individual `IF NOT EXISTS` statements, never `db.batch()` — that path proved flaky in miniflare/workerd), so `db:init` is just a pre-warm; a fresh local database self-initialises on first request.
 - Wipe local data anytime with `rm -rf .wrangler/state/v3/d1` and re-run `npm run db:init`.
 
 ## Admin panel
 
 - Login: <https://skyjrat.com/admin/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; the raw token is never stored in D1 (only its SHA-256 hash), so a database dump alone can't be replayed as a cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
 - The password is a PBKDF2-SHA-512 hash delivered as worker **secrets** — `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`. It is never in code and never in git. (History note: the original salt/digest used to be constants in [`src/worker.js`](src/worker.js); this repository is public, so treat that first password as known and rotate it when you set the secrets.)
-- **What the admin panel shows** — an analytics dashboard: daily views over 7/28/365-day ranges (pure CSS bars, no chart library, plus a visually-hidden data table for screen readers), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a 2-letter country code from the Cloudflare edge, and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. The `/track` endpoint only records real pages (`/` and `/posts/<slug>`) — anything else collapses to a single `/404` bucket — and sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) plus a global burst guard that samples ~1-in-10 once 2,000 views land in 10 minutes, so a loud bot can't burn the D1 write quota.
+- **What the admin panel shows** — a hub linking to Traffic, Projects, and Writing. The traffic dashboard shows daily views over 7/28/365-day ranges (pure CSS bars, no chart library, plus a visually-hidden data table for screen readers), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a 2-letter country code from the Cloudflare edge, and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. The `/track` endpoint only records real pages (`/` and `/posts/<slug>`) — anything else collapses to a single `/404` bucket — and sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) plus a global burst guard that samples ~1-in-10 once 2,000 views land in 10 minutes, so a loud bot can't burn the D1 write quota.
 
 To change the password — takes effect immediately, no deploy needed:
 

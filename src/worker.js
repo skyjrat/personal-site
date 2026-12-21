@@ -2,23 +2,30 @@
    skyjrat — personal site (dynamic)
 
    One Worker serves everything:
-     www          → 301 to the apex (www.skyjrat.com is a redirector only)
-     /            → public site (static assets: current design)
-     /css, /js…   → static assets
-     (unknown)    → styled 404 page (asset, via not_found_handling)
-     /admin           → private admin panel (session required) — analytics dashboard
-     /admin/login     → password login (public form, rate-limited)
-     /admin/logout    → ends the session
-     /admin/projects  → projects CRUD (session required)
-     /admin/posts     → posts CRUD (session required)
-     /hub          → legacy name — 301-redirects to the matching /admin path
-     /track        → privacy-friendly view tracking (public pixel, flood-valved)
+     www            → 301 to the apex (www.skyjrat.com is a redirector only)
+     /              → home page shell (static asset) with projects/writing
+                      rendered from D1
+     /posts/<slug>  → post pages rendered from D1 (Markdown bodies)
+     /feed.xml, /sitemap.xml → generated from published posts in D1
+     /css, /js…     → static assets
+     /images/<key>  → uploaded post images, served from R2
+     (unknown)      → styled 404 page (asset, via not_found_handling)
+     /admin         → private admin hub (session required)
+     /admin/traffic → analytics dashboard
+     /admin/login   → password login (public form, rate-limited)
+     /admin/logout  → ends the session
+     /admin/projects, /admin/posts → projects/posts CRUD
+     /admin/images  → image upload endpoint for the post editor
+     /hub           → legacy name — 301-redirects to the matching /admin path
+     /track         → privacy-friendly view tracking (public pixel, flood-valved)
+     /contact       → contact form endpoint (Email Sending binding)
 
    `run_worker_first` routes *all* requests through this Worker first so it
    can attach security headers to public responses too (see
-   withSecurityHeaders). Public requests are then forwarded to the static
-   assets binding and never touch D1 — the public site has no database
-   dependency, even if the database binding is missing or broken.
+   withSecurityHeaders). Content pages (/, /posts/*, /feed.xml,
+   /sitemap.xml) render from D1 and return 503 if the database binding
+   is missing; other public requests are forwarded to the static-assets
+   binding.
 
    Private area protection (defense layers):
      1. PBKDF2-SHA-512 password, checked in the Worker — salt/iterations/
@@ -28,8 +35,7 @@
         HttpOnly+Secure+SameSite=Strict cookie
         with a 30-day expiry
    Everything under /admin is unreachable without a valid session; the
-   private content (currently just this page) is produced by code, not
-   exposed as files.
+   admin pages are produced by code, not exposed as files.
 
    ===================================================================== */
 
