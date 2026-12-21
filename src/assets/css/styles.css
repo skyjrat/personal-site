@@ -1055,7 +1055,6 @@ html[data-theme="dark"] .auth-error {
 
 /* ---------------------------- admin CRUD ------------------------------ */
 
-.nav-projects-link,
 .nav-links-a {
   display: inline-block;
   padding: 0.55rem 0.25rem;
@@ -1064,7 +1063,6 @@ html[data-theme="dark"] .auth-error {
   font-weight: 500;
 }
 
-.nav-projects-link:hover,
 .nav-links-a:hover {
   color: var(--text);
   text-decoration: none;
@@ -1117,6 +1115,13 @@ html[data-theme="dark"] .auth-error {
   display: flex;
   gap: 0.6rem;
   align-items: center;
+}
+
+/* Uniform action buttons so Edit/Delete (and Preview) line up
+   across rows even when a row has more actions than another. */
+.admin-row-actions .btn {
+  min-width: 5.25rem;
+  text-align: center;
 }
 
 .admin-form {
@@ -1229,17 +1234,24 @@ html[data-theme="dark"] .status-published {
   color: inherit;
 }
 
+/* Keep the Open link on the same baseline in every hub card. */
+.hub-card .card-link {
+  margin-top: auto;
+}
+
 .hub-card:hover {
   text-decoration: none;
 }
 
 .hub-count {
+  display: block;
   font-size: 1.55rem;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 
 .hub-count-label {
+  display: block;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   letter-spacing: 0.06em;

@@ -798,6 +798,56 @@ function loginPage(error, nonce) {
   );
 }
 
+
+// Shared admin chrome: every admin page gets the same header (Hub,
+// Traffic, Projects, Writing, theme toggle, form-based logout) so the
+// layout lines up no matter which section you're in.
+function adminHeader(nonce, active) {
+  const nav = (href, label) =>
+    `<a class="nav-links-a"${href === active ? ' aria-current="page"' : ""} href="${href}">${label}</a>`;
+  return `<header class="site-header">
+  <nav class="nav container" aria-label="Primary">
+    <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
+    <div class="nav-right">
+      <span class="nav-badge">private</span>
+      ${nav("/admin", "Hub")}
+      ${nav("/admin/traffic", "Traffic")}
+      ${nav("/admin/projects", "Projects")}
+      ${nav("/admin/posts", "Writing")}
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
+        <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4 1.4m11.4 11.4 1.4 1.4"/>
+        </svg>
+        <svg class="icon icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+        </svg>
+      </button>
+      <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
+    </div>
+  </nav>
+</header>`;
+}
+
+const THEME_TOGGLE_SCRIPT = (nonce) => `<script nonce="${nonce}">
+  var t = document.getElementById("theme-toggle");
+  if (t) {
+    var root = document.documentElement;
+    function syncThemeLabel() {
+      t.setAttribute(
+        "aria-label",
+        root.getAttribute("data-theme") === "dark" ? "Switch to light theme" : "Switch to dark theme"
+      );
+    }
+    t.addEventListener("click", function () {
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("theme", next); } catch (e) {}
+      syncThemeLabel();
+    });
+    syncThemeLabel();
+  }
+</script>`;
+
 function adminPage(s, nonce) {
   const series = buildSeries(s.daily, s.rangeDays);
   const maxDay = Math.max(1, ...series.map((d) => d.n));
@@ -861,25 +911,7 @@ function adminPage(s, nonce) {
   return html(
     PAGE_SHELL(
       "skyjrat — traffic",
-      `<header class="site-header">
-  <nav class="nav container" aria-label="Primary">
-    <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
-    <div class="nav-right">
-      <span class="nav-badge">private</span>
-      <a href="/admin" class="nav-projects-link">Hub</a>
-      <a href="/admin/projects" class="nav-projects-link">Projects</a>
-      <a href="/admin/posts" class="nav-projects-link">Writing</a>
-      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
-        <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>
-        </svg>
-        <svg class="icon icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
-        </svg>
-      </button>
-    </div>
-  </nav>
-</header>
+      `${adminHeader(nonce, "/admin/traffic")}
 <main id="main" class="admin-page">
   <section class="section">
     <div class="container">
@@ -926,7 +958,6 @@ function adminPage(s, nonce) {
       <div class="hero-actions">
         <a class="btn btn-ghost" href="/admin">← admin hub</a>
         <a class="btn btn-ghost" href="/">back to the site</a>
-        <button class="btn btn-primary" id="logout" type="button">log out</button>
       </div>
     </div>
   </section>
@@ -941,26 +972,6 @@ function adminPage(s, nonce) {
   document.querySelectorAll(".topbar span[data-width]").forEach(function (el) {
     el.style.width = el.getAttribute("data-width") + "%";
   });
-  document.getElementById("logout").addEventListener("click", function () {
-    fetch("/admin/logout", { method: "POST" }).then(function () { location.href = "/"; });
-  });
-  var t = document.getElementById("theme-toggle");
-  if (t) {
-    var root = document.documentElement;
-    function syncThemeLabel() {
-      t.setAttribute(
-        "aria-label",
-        root.getAttribute("data-theme") === "dark" ? "Switch to light theme" : "Switch to dark theme"
-      );
-    }
-    t.addEventListener("click", function () {
-      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      root.setAttribute("data-theme", next);
-      try { localStorage.setItem("theme", next); } catch (e) {}
-      syncThemeLabel();
-    });
-    syncThemeLabel();
-  }
 </script>`,
       nonce
     )
@@ -1037,26 +1048,13 @@ async function getProject(env, slug) {
 }
 
 function adminShell(title, body, nonce, active) {
-  const nav = (href, label) =>
-    `<a class="nav-links-a"${href === active ? ' aria-current="page"' : ""} href="${href}">${label}</a>`;
-  return html(PAGE_SHELL(title, `<header class="site-header">
-  <nav class="nav container" aria-label="Primary">
-    <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
-    <div class="nav-right">
-      <span class="nav-badge">private</span>
-      ${nav("/admin", "Hub")}
-      ${nav("/admin/traffic", "Traffic")}
-      ${nav("/admin/projects", "Projects")}
-      ${nav("/admin/posts", "Writing")}
-      <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
-    </div>
-  </nav>
-</header>
+  return html(PAGE_SHELL(title, `${adminHeader(nonce, active)}
 <main id="main" class="admin-page">
   <section class="section"><div class="container">
 ${body}
   </div></section>
-</main>`, nonce));
+</main>
+${THEME_TOGGLE_SCRIPT(nonce)}`, nonce));
 }
 
 function projectsListPage(rows, nonce) {

@@ -1368,3 +1368,181 @@ test("preview banner links back to the edit screen (or form for unsaved posts)",
   }, cookie));
   assert.match(await unsaved.text(), /<a class="preview-back" href="\/admin\/posts\/new">← Back to the form<\/a>/);
 });
+
+// ---------------------------------------------------------------------------
+// Expanded coverage (UI/label audit + push-safety batch)
+// ---------------------------------------------------------------------------
+
+test("redirects preserve path and query: www, /hub, and .html post URLs", async () => {
+  const { env } = makeEnv();
+  const www = await worker.fetch(new Request("https://www.skyjrat.com/posts/hello?x=1"), env);
+  assert.equal(www.status, 301);
+  assert.equal(www.headers.get("location"), "https://skyjrat.com/posts/hello?x=1");
+  const hub = await call(env, "/hub/traffic?range=7");
+  assert.equal(hub.status, 301);
+  assert.equal(hub.headers.get("location"), "https://skyjrat.com/admin/traffic?range=7");
+  const html = await call(env, "/posts/hello.html?from=nav");
+  assert.equal(html.status, 301);
+  assert.equal(html.headers.get("location"), "https://skyjrat.com/posts/hello?from=nav");
+});
+
+test("HEAD returns headers only and write methods are rejected on public pages", async () => {
+  const { env } = makeEnv();
+  const homeHead = await call(env, "/", { method: "HEAD" });
+  assert.equal(homeHead.status, 200);
+  assert.equal(await homeHead.text(), "");
+  assert.equal((await call(env, "/", { method: "POST" })).status, 405);
+  const postHead = await call(env, "/posts/hello", { method: "HEAD" });
+  assert.equal(postHead.status, 200);
+  assert.equal(await postHead.text(), "");
+  assert.equal((await call(env, "/posts/hello", { method: "POST" })).status, 405);
+  assert.equal((await call(env, "/posts/not a slug")).status, 404);
+  assert.equal((await call(env, "/track", { method: "GET" })).status, 405);
+});
+
+test("home hides hidden projects and drafts; feed/sitemap exclude drafts and survive empty content", async () => {
+  const { env, db } = makeEnv();
+  await call(env, "/"); // seed
+  db.projects.set("secret", { slug: "secret", title: "Secret Project", blurb: "x", tags: "", url: "https://example.com", sort_order: 9, visible: 0, updated_at: 0 });
+  db.posts.set("draft-secret", { slug: "draft-secret", title: "Draft Secret", excerpt: "", date: "2026-12-21", body: "x", status: "draft", created_at: 0, updated_at: 0 });
+  const home = await (await call(env, "/")).text();
+  assert.doesNotMatch(home, /Secret Project/);
+  assert.doesNotMatch(home, /Draft Secret/);
+  const feed = await (await call(env, "/feed.xml")).text();
+  assert.doesNotMatch(feed, /Draft Secret/);
+  // Empty content: feed still 200 with no items, sitemap only the home URL.
+  db.posts.clear();
+  const emptyFeed = await call(env, "/feed.xml");
+  assert.equal(emptyFeed.status, 200);
+  assert.doesNotMatch(await emptyFeed.text(), /<item>/);
+  const emptyMap = await (await call(env, "/sitemap.xml")).text();
+  assert.doesNotMatch(emptyMap, /\/posts\//);
+  assert.match(emptyMap, /<loc>https:\/\/skyjrat\.com\/<\/loc>/);
+});
+
+test("post nav shows only the neighbours that exist at the ends of the list", async () => {
+  const { env, db } = makeEnv();
+  db.posts.set("newest", { slug: "newest", title: "Newest Post", excerpt: "", date: "2027-01-01", body: "x", status: "published", created_at: 0, updated_at: 0 });
+  const newest = await (await call(env, "/posts/newest")).text();
+  assert.doesNotMatch(newest, /← Newer/);
+  assert.match(newest, /Older →/);
+  const hello = await (await call(env, "/posts/hello")).text();
+  assert.match(hello, /← Newer/); // hello is now the oldest: Newer only
+  assert.doesNotMatch(hello, /Older →/);
+});
+
+test("track records '/' for malformed bodies and collapses non-page paths to /404", async () => {
+  const { env, db } = makeEnv();
+  assert.equal((await call(env, "/track", { method: "POST", body: "not json" })).status, 204);
+  assert.equal(db.pageviews.length, 1);
+  assert.equal(db.pageviews[0].path, "/");
+  await call(env, "/track", postJson("/track", { p: "/css/styles.css", r: "" }));
+  assert.equal(db.pageviews.at(-1).path, "/404");
+});
+
+test("login rate-limits after 10 failures from one IP, and misconfigured auth fails closed", async () => {
+  const { env } = makeEnv();
+  const ipHeaders = { "CF-Connecting-IP": "203.0.113.9" };
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await call(env, "/admin/login", postJson("/admin/login", { password: "wrong" }, ipHeaders))).status, 401);
+  }
+  const blocked = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, ipHeaders));
+  assert.equal(blocked.status, 429);
+  const bare = { DB: new RouterDB(), ASSETS: fakeAssets() };
+  assert.equal((await call(bare, "/admin/login", postJson("/admin/login", { password: "x" }))).status, 503);
+});
+
+test("admin gating: trailing slash, unknown paths, traffic gate, and image GET", async () => {
+  const { env } = makeEnv();
+  assert.equal((await call(env, "/admin/traffic")).status, 302);
+  const cookie = await loginAs(env);
+  assert.equal((await call(env, "/admin/", { headers: { cookie } })).status, 200);
+  assert.equal((await call(env, "/admin/nope", { headers: { cookie } })).status, 404);
+  assert.equal((await call(env, "/admin/images", { headers: { cookie } })).status, 405);
+});
+
+test("projects: new-form fields, uppercase slugs normalised, unknown slugs 404", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const form = await (await call(env, "/admin/projects/new", { headers: { cookie } })).text();
+  assert.match(form, /name="sort_order"/);
+  assert.match(form, /name="visible"[^>]*checked/);
+  const created = await call(env, "/admin/projects", postForm({
+    title: "Case Test", slug: "My-Slug", blurb: "x", url: "https://example.com", visible: "on",
+  }, cookie));
+  assert.equal(created.status, 303);
+  assert.ok(db.projects.has("my-slug"));
+  assert.equal((await call(env, "/admin/projects/ghost/edit", { headers: { cookie } })).status, 404);
+  assert.equal((await call(env, "/admin/projects/ghost", postForm({ title: "X", blurb: "y", url: "https://example.com" }, cookie))).status, 404);
+});
+
+test("posts: unknown slugs 404, bogus status defaults to draft, new form has upload box", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  assert.equal((await call(env, "/admin/posts/ghost/edit", { headers: { cookie } })).status, 404);
+  assert.equal((await call(env, "/admin/posts/ghost", postForm({ title: "X", date: "2026-12-22", body: "y", status: "published" }, cookie))).status, 404);
+  const form = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
+  assert.match(form, /id="image-upload-btn"/);
+  assert.match(form, /id="image-file"/);
+  const created = await call(env, "/admin/posts", postForm({
+    title: "Bogus Status", slug: "bogus-status", date: "2026-12-22", body: "x", status: "published?",
+  }, cookie));
+  assert.equal(created.status, 303);
+  assert.equal(db.posts.get("bogus-status").status, "draft");
+});
+
+test("images: missing file, missing binding, and HEAD serving", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const empty = new FormData();
+  assert.equal((await call(env, "/admin/images", { method: "POST", headers: { cookie }, body: empty })).status, 400);
+  const { env: noBucket } = makeEnv();
+  const bucketCookie = await loginAs(noBucket);
+  delete noBucket.IMAGES;
+  assert.equal((await call(noBucket, "/admin/images", { method: "POST", headers: { cookie: bucketCookie }, body: new FormData() })).status, 503);
+  const png = new File([new Uint8Array([9, 8])], "p.png", { type: "image/png" });
+  const fd = new FormData(); fd.append("image", png);
+  const { url } = await (await call(env, "/admin/images", { method: "POST", headers: { cookie }, body: fd })).json();
+  const head = await call(env, url, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-type"), "image/png");
+  assert.equal(await head.text(), "");
+});
+
+test("markdown heading shift, soft-line joins, quotes and tables", () => {
+  assert.match(renderMarkdown("# A\n\n### B\n\n###### C"), /<h2>A<\/h2>/);
+  assert.match(renderMarkdown("# A\n\n### B\n\n###### C"), /<h4>B<\/h4>/);
+  assert.match(renderMarkdown("# A\n\n### B\n\n###### C"), /<h6>C<\/h6>/);
+  assert.match(renderMarkdown("line one\nline two"), /<p>line one line two<\/p>/);
+  assert.match(renderMarkdown("> first\n> second"), /<blockquote><p>first second<\/p><\/blockquote>/);
+  assert.match(renderMarkdown("| A |\n| --- |\n| 1 |"), /<table><thead><tr><th>A<\/th><\/tr><\/thead><tbody><tr><td>1<\/td><\/tr><\/tbody><\/table>/);
+});
+
+test("readingMinutes and formatPostDate edge cases", () => {
+  assert.equal(readingMinutes(""), 1);
+  assert.equal(readingMinutes("word"), 1);
+  assert.equal(formatPostDate("2026-13-01"), "2026-13-01");
+  assert.equal(formatPostDate("2026-02-29"), "Feb 2026"); // month-only validation here; real-date checks live in validatePost
+  assert.equal(formatPostDate(""), "");
+});
+
+test("security headers are attached to public and admin responses", async () => {
+  const { env } = makeEnv();
+  for (const path of ["/", "/admin/login"]) {
+    const res = await call(env, path);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get("content-security-policy") || "", /script-src 'self' 'nonce-/);
+    assert.equal(res.headers.get("x-frame-options"), "DENY");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  }
+});
+
+test("contact validation surfaces specific errors", async () => {
+  const { env } = makeContactEnv();
+  const badJson = await call(env, "/contact", { method: "POST", headers: { "content-type": "application/json" }, body: "not json" });
+  assert.equal(badJson.status, 400);
+  const noMessage = await call(env, "/contact", postJson("/contact", { name: "A", email: "a@example.com", message: "  " }));
+  assert.equal(noMessage.status, 400);
+  assert.match(await noMessage.text(), /please enter a message/);
+});
