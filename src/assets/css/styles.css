@@ -1293,6 +1293,35 @@ html[data-theme="dark"] .status-published {
   }
 }
 
+.image-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.image-upload input[type="file"] {
+  font-size: 0.9rem;
+}
+
+.image-upload-row input[type="text"] {
+  flex: 1 1 12rem;
+  padding: 0.65rem 0.8rem;
+  font-family: inherit;
+  font-size: 1rem;
+  color: var(--text);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+}
+
+.image-upload-status {
+  min-height: 1.2em;
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
 .preview-banner {
   padding: 0.7rem 1rem;
   font-family: var(--font-mono);

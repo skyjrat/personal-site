@@ -80,6 +80,19 @@ Post bodies are Markdown (headings, paragraphs, emphasis, code, lists, blockquot
 - Managed in the Cloudflare dashboard: **Compute → Email Service → Email Routing / Email Sending**. The destination address (personal inbox) is verified there; resending the verification link is on the same page.
 - All mail DNS is created and **locked** by Cloudflare (apex MX ×3, apex SPF, routing DKIM at `cf2024-1._domainkey`, sending records at `cf-bounce.*`, DMARC `p=reject` at `_dmarc`) — so nothing in this repo touches email, and the dashboard's spoofing warning is permanently answered.
 
+## Images (R2)
+
+Post images are uploaded from the Writing editor (choose a file, add alt text, **Upload & insert** — it drops `![alt](/images/<key>)` into the body at the cursor). They are stored in an R2 bucket and served by the Worker at `/images/<key>` with immutable caching. JPEG, PNG, WebP and GIF, up to 5 MB; SVG is rejected (it can carry script). A post's first `/images/` image becomes its `og:image`. Deleting a post does not delete its images.
+
+**One-time setup (owner):** the bucket must exist before `wrangler deploy`. From the project folder:
+
+```sh
+npx wrangler r2 bucket create personal-site-images
+npx wrangler r2 bucket list   # verify it appears
+```
+
+(or Cloudflare dashboard → Storage & Databases → R2 → Create bucket, same name.) No public bucket access or API tokens are needed — the Worker is the only reader, via the `IMAGES` binding in `wrangler.jsonc`. Local dev uses on-disk simulated R2, so `wrangler dev` needs no bucket. R2's free tier covers a personal site comfortably.
+
 ## Notes
 
 - Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.

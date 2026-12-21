@@ -49,5 +49,15 @@
       "database_name": "personal-site-content",
       "database_id": "e924e337-c89e-4cfe-84aa-cbdfb2bf1c64"
     }
+  ],
+  // Image uploads for posts, stored in R2 and served by the Worker at
+  // /images/<key> (see handleImage in src/worker.js). The bucket must be
+  // created before deploy: `npx wrangler r2 bucket create personal-site-images`.
+  // No public bucket access is needed — the Worker is the only reader.
+  "r2_buckets": [
+    {
+      "binding": "IMAGES",
+      "bucket_name": "personal-site-images"
+    }
   ]
 }

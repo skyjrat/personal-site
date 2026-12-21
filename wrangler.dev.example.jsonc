@@ -21,5 +21,14 @@
       "database_id": "00000000-0000-0000-0000-000000000000",
       "remote": false
     }
+  ],
+  // Mirror of the production R2 binding. Local dev writes to on-disk
+  // simulated storage (no real bucket needed) — see README → Images.
+  "r2_buckets": [
+    {
+      "binding": "IMAGES",
+      "bucket_name": "personal-site-images",
+      "remote": false
+    }
   ]
 }

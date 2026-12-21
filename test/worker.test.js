@@ -31,6 +31,8 @@ import {
   validateContact,
   validateProject,
   validatePost,
+  validateImageUpload,
+  firstPostImage,
   slugify,
   verifyPassword,
 } from "../src/worker.js";
@@ -466,9 +468,22 @@ function fakeAssets() {
   };
 }
 
+class FakeR2 {
+  constructor() { this.store = new Map(); } // key -> { body: ArrayBuffer, contentType }
+  async put(key, value, opts) {
+    this.store.set(key, { body: value instanceof ArrayBuffer ? value : await value.arrayBuffer(), contentType: opts?.httpMetadata?.contentType });
+    return {};
+  }
+  async get(key) {
+    const o = this.store.get(key);
+    return o ? { body: o.body, httpMetadata: { contentType: o.contentType } } : null;
+  }
+}
+
 function makeEnv() {
   const db = new RouterDB();
-  return { env: { DB: db, ASSETS: fakeAssets(), ...envFromAuth(makeAuth("router-password")) }, db };
+  const images = new FakeR2();
+  return { env: { DB: db, IMAGES: images, ASSETS: fakeAssets(), ...envFromAuth(makeAuth("router-password")) }, db, images };
 }
 
 const call = (env, path, init = {}) => worker.fetch(new Request(`https://skyjrat.com${path}`, init), env);
@@ -1215,4 +1230,67 @@ test("admin chrome labels match their destinations", async () => {
   const form = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
   assert.match(form, /function formatPreviewDate/);
   assert.match(form, /\["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"\]/);
+});
+
+// ---------------------------------------------------------------------------
+// Images (R2)
+// ---------------------------------------------------------------------------
+
+test("validateImageUpload accepts the raster types and rejects SVG, empty and oversized files", () => {
+  assert.deepEqual(validateImageUpload({ type: "image/png", size: 1024 }), { ok: true, ext: "png", type: "image/png" });
+  assert.equal(validateImageUpload({ type: "image/svg+xml", size: 10 }).status, 415);
+  assert.equal(validateImageUpload({ type: "image/png", size: 0 }).status, 400);
+  assert.equal(validateImageUpload({ type: "image/png", size: 5 * 1024 * 1024 + 1 }).status, 413);
+  assert.equal(validateImageUpload(null).status, 400);
+});
+
+test("firstPostImage picks the first /images/ image, not external ones", () => {
+  assert.equal(firstPostImage("text ![a](/images/abc123.png) more"), "https://skyjrat.com/images/abc123.png");
+  assert.equal(firstPostImage("![ext](https://example.com/a.png)"), null);
+  assert.equal(firstPostImage("no images"), null);
+});
+
+const uploadImage = (env, file, cookie) => {
+  const fd = new FormData();
+  fd.append("image", file);
+  return call(env, "/admin/images", { method: "POST", headers: cookie ? { cookie } : {}, body: fd });
+};
+
+test("image upload: gated, validated, stored, and served immutably", async () => {
+  const { env, images } = makeEnv();
+  const png = new File([new Uint8Array([1, 2, 3, 4])], "pic.png", { type: "image/png" });
+
+  // Unauthenticated uploads bounce to login.
+  assert.equal((await uploadImage(env, png, null)).status, 302);
+
+  const cookie = await loginAs(env);
+  assert.equal((await uploadImage(env, new File([new Uint8Array([1])], "x.svg", { type: "image/svg+xml" }), cookie)).status, 415);
+  assert.equal((await uploadImage(env, new File([new Uint8Array(5 * 1024 * 1024 + 1)], "big.png", { type: "image/png" }), cookie)).status, 413);
+
+  const res = await uploadImage(env, png, cookie);
+  assert.equal(res.status, 200);
+  const { url } = await res.json();
+  assert.match(url, /^\/images\/[A-Za-z0-9_-]+\.png$/);
+  assert.equal(images.store.size, 1);
+
+  const served = await call(env, url);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get("content-type"), "image/png");
+  assert.match(served.headers.get("cache-control"), /immutable/);
+  assert.deepEqual([...new Uint8Array(await served.arrayBuffer())], [1, 2, 3, 4]);
+
+  assert.equal((await call(env, "/images/nope.png")).status, 404);
+  assert.equal((await call(env, "/images/../secret")).status, 404);
+  assert.equal((await call(env, url, { method: "POST" })).status, 405);
+});
+
+test("a post's first uploaded image becomes its og:image", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  await call(env, "/admin/posts", postForm({
+    title: "With Image", slug: "with-image", date: "2026-12-22", excerpt: "", body: "Intro.\n\n![chart](/images/abc123def456.png)", status: "published",
+  }, cookie));
+  const body = await (await call(env, "/posts/with-image")).text();
+  assert.match(body, /<meta property="og:image" content="https:\/\/skyjrat\.com\/images\/abc123def456\.png" \/>/);
+  assert.doesNotMatch(body, /og:image:width/);
 });

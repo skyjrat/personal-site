@@ -1177,6 +1177,83 @@ async function handleProjects(req, url, env, nonce) {
 }
 
 // ---------------------------------------------------------------------------
+// Images (R2) — uploads from the post editor, served by the Worker at
+// /images/<key>. Keys are random and unique, so responses are immutable-
+// cached forever. SVG is deliberately not accepted: it can carry script
+// and would be served inline. Deleting a post does not delete its images
+// (orphans are harmless and cheap; prune them from the dashboard if
+// you ever care).
+// ---------------------------------------------------------------------------
+
+const IMAGE_TYPES = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB
+const IMAGE_KEY_RE = /^[A-Za-z0-9_-]{16,64}\.(jpg|png|webp|gif)$/;
+
+function validateImageUpload(file) {
+  if (!file || typeof file.type !== "string" || typeof file.size !== "number") {
+    return { ok: false, error: "no image file was uploaded", status: 400 };
+  }
+  if (!IMAGE_TYPES[file.type]) {
+    return { ok: false, error: "unsupported image type — use JPEG, PNG, WebP, or GIF", status: 415 };
+  }
+  if (file.size === 0) return { ok: false, error: "the file is empty", status: 400 };
+  if (file.size > MAX_IMAGE_BYTES) {
+    return { ok: false, error: "image is too large — the limit is 5 MB", status: 413 };
+  }
+  return { ok: true, ext: IMAGE_TYPES[file.type], type: file.type };
+}
+
+function imageKey(ext) {
+  return base64url(crypto.getRandomValues(new Uint8Array(18))) + "." + ext;
+}
+
+async function handleImageUpload(req, env) {
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (!env.IMAGES) return json({ error: "image uploads are unavailable" }, 503);
+  let form;
+  try {
+    form = await req.formData();
+  } catch {
+    return json({ error: "invalid upload" }, 400);
+  }
+  const checked = validateImageUpload(form.get("image"));
+  if (!checked.ok) return json({ error: checked.error }, checked.status);
+  const file = form.get("image");
+  const key = imageKey(checked.ext);
+  await env.IMAGES.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: checked.type } });
+  return json({ url: "/images/" + key });
+}
+
+async function handleImage(req, env) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+  const key = decodeURIComponent(new URL(req.url).pathname.slice("/images/".length));
+  if (!IMAGE_KEY_RE.test(key)) return new Response("Not found", { status: 404 });
+  if (!env.IMAGES) return new Response("temporarily unavailable", { status: 503 });
+  const object = await env.IMAGES.get(key);
+  if (!object) return new Response("Not found", { status: 404 });
+  const headers = {
+    "content-type": object.httpMetadata?.contentType || "application/octet-stream",
+    "cache-control": "public, max-age=31536000, immutable",
+    "x-content-type-options": "nosniff",
+  };
+  return new Response(req.method === "HEAD" ? null : object.body, { headers });
+}
+
+// First /images/ Markdown image in a post body, as an absolute URL — used
+// as the post's og:image (falls back to the site-wide og-image.png).
+function firstPostImage(body) {
+  const m = String(body ?? "").match(/!\[[^\]]*\]\((\/images\/[A-Za-z0-9_-]+\.(?:jpg|png|webp|gif))\)/);
+  return m ? "https://skyjrat.com" + m[1] : null;
+}
+
+// ---------------------------------------------------------------------------
 // Posts admin (Phase 3) — CRUD behind the existing session gate in
 // handleAdmin(), mirroring handleProjects(). Bodies are Markdown, stored
 // as text and rendered by renderMarkdown(). A post's slug can be changed
@@ -1266,6 +1343,16 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       ${f("Date", `<input type="date" id="post-date" name="date" value="${escapeHtml(fields.date ?? "")}" required />`)}
       ${f("Excerpt", `<textarea name="excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.")}
       ${f("Body (Markdown)", `<textarea name="body" id="post-body" rows="16" class="mono" required>${escapeHtml(fields.body ?? "")}</textarea>`, "Markdown: # headings, **bold**, `code`, fenced code blocks, lists, blockquotes, tables, links. Raw HTML is escaped, not rendered.")}
+      <div class="field image-upload">
+        <label>Insert image</label>
+        <div class="image-upload-row">
+          <input type="file" id="image-file" accept="image/jpeg,image/png,image/webp,image/gif" />
+          <input type="text" id="image-alt" placeholder="Alt text (describe the image)" />
+          <button class="btn btn-ghost" type="button" id="image-upload-btn">Upload &amp; insert</button>
+        </div>
+        <p class="field-hint">JPEG, PNG, WebP or GIF, up to 5 MB. Uploaded images are stored in R2 and inserted into the body above at the cursor.</p>
+        <p class="image-upload-status" id="image-upload-status" role="status" aria-live="polite"></p>
+      </div>
       <div class="field"><label>Status</label>
         <label class="check-row"><input type="radio" name="status" value="draft" ${fields.status !== "published" ? "checked" : ""} /> Draft — only visible here</label>
         <label class="check-row"><input type="radio" name="status" value="published" ${fields.status === "published" ? "checked" : ""} /> Published — live on the site</label>
@@ -1307,6 +1394,42 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       }
       [titleEl, dateEl, bodyEl].forEach(function (el) { el.addEventListener("input", renderLivePreview); });
       renderLivePreview();
+
+      // Image upload: POST to /admin/images, then insert ![alt](url) at
+      // the textarea cursor and re-render the live preview.
+      var fileEl = document.getElementById("image-file");
+      var altEl = document.getElementById("image-alt");
+      var uploadBtn = document.getElementById("image-upload-btn");
+      var uploadStatus = document.getElementById("image-upload-status");
+      uploadBtn.addEventListener("click", function () {
+        var file = fileEl.files && fileEl.files[0];
+        if (!file) { uploadStatus.textContent = "Choose an image first."; return; }
+        uploadBtn.disabled = true;
+        uploadStatus.textContent = "Uploading…";
+        var fd = new FormData();
+        fd.append("image", file);
+        fetch("/admin/images", { method: "POST", body: fd })
+          .then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+              if (!r.ok) throw new Error(d.error || "upload failed");
+              return d.url;
+            });
+          })
+          .then(function (url) {
+            var snippet = "![" + (altEl.value.trim() || file.name.replace(/\.[^.]+$/, "")) + "](" + url + ")";
+            var start = bodyEl.selectionStart || bodyEl.value.length;
+            var end = bodyEl.selectionEnd || bodyEl.value.length;
+            bodyEl.value = bodyEl.value.slice(0, start) + "\n" + snippet + "\n" + bodyEl.value.slice(end);
+            bodyEl.focus();
+            bodyEl.setSelectionRange(start + snippet.length + 2, start + snippet.length + 2);
+            fileEl.value = "";
+            altEl.value = "";
+            uploadStatus.textContent = "Inserted into the body — see the live preview.";
+            renderLivePreview();
+          })
+          .catch(function (err) { uploadStatus.textContent = err.message; })
+          .finally(function () { uploadBtn.disabled = false; });
+      });
     </script>`,
     nonce,
     "/admin/posts"
@@ -1329,7 +1452,7 @@ async function readPostForm(req) {
 // Works for saved posts (GET .../preview) and for unsaved form input
 // (POST with action=preview), without writing anything to D1.
 function previewPostPage(post, nonce, note) {
-  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body));
+  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body));
   const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
   const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)}</div>`);
   return new Response(injectNonce(withBanner, nonce), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -1513,8 +1636,9 @@ function renderPostNav(prev, next) {
   );
 }
 
-function postPage(post, prev, next, nonce, bodyHtml, minutes) {
+function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   const desc = post.excerpt || post.title;
+  const og = ogImage || "https://skyjrat.com/og-image.png";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1527,10 +1651,10 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes) {
   <meta property="og:title" content="${escapeHtml(post.title)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
   <meta property="og:url" content="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
-  <meta property="og:image" content="https://skyjrat.com/og-image.png" />
+  <meta property="og:image" content="${escapeHtml(og)}" />${og === "https://skyjrat.com/og-image.png" ? `
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="skyjrat — projects &amp; writing" />
+  <meta property="og:image:alt" content="skyjrat — projects &amp; writing" />` : ""}
   <link rel="canonical" href="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
   <meta name="twitter:card" content="summary" />
@@ -1614,7 +1738,7 @@ async function handlePost(req, env, nonce) {
     const prev = idx > 0 ? listRes.results[idx - 1] : null;
     const next = idx >= 0 && idx < listRes.results.length - 1 ? listRes.results[idx + 1] : null;
     postCache.set(slug, { post, prev, next });
-    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body), readingMinutes(post.body)), nonce), {
+    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body)), nonce), {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },
     });
@@ -1622,7 +1746,7 @@ async function handlePost(req, env, nonce) {
     console.error(`post render failed for ${slug}:`, err);
     const cached = postCache.get(slug);
     if (cached) {
-      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body), readingMinutes(cached.post.body)), nonce), {
+      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body), readingMinutes(cached.post.body), firstPostImage(cached.post.body)), nonce), {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -1820,6 +1944,9 @@ async function handleAdmin(req, url, env, nonce) {
   if (p === "/admin/posts" || p.startsWith("/admin/posts/")) {
     return await handlePosts(req, url, env, nonce);
   }
+  if (p === "/admin/images") {
+    return await handleImageUpload(req, env);
+  }
   return new Response("Not found", { status: 404 });
 }
 
@@ -1875,6 +2002,8 @@ export default {
         res = await handleSitemap(req, env);
       } else if (p.startsWith("/posts/")) {
         res = await handlePost(req, env, nonce);
+      } else if (p.startsWith("/images/")) {
+        res = await handleImage(req, env);
       } else if (req.method !== "GET" && req.method !== "HEAD") {
         // Static assets are read-only; don't forward writes to the platform.
         res = new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
@@ -1935,6 +2064,8 @@ export {
   validateContact,
   validateProject,
   validatePost,
+  validateImageUpload,
+  firstPostImage,
   slugify,
   normalizeTrackPath,
   trackAllowed,
