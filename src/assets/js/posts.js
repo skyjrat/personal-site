@@ -4,11 +4,13 @@
    To add a post, add an object to the POSTS array below (newest first):
 
      {
-       date: "Jan 2027",    // short label, shown on the left
-       title: "Post title", // the main line
+       date: "Jan 2027",      // short label, shown on the left
+       dateISO: "2027-01-01", // YYYY-MM-DD — used by the RSS feed / sorting
+       minutes: 3,            // reading time, shown next to the date
+       title: "Post title",   // the main line
        excerpt: "One or two sentences shown under the title.",
-       url: "https://..."   // link target — a full URL, or "/posts/my-post.html"
-                             // for a page you add inside this site
+       url: "https://..."     // link target — a full URL, or "/posts/my-post"
+                               // for a page you add inside this site
      }
 
    For a post page inside this site, copy templates/post.html to
@@ -22,6 +24,8 @@
 window.POSTS = [
   {
     date: "Dec 2026",
+    dateISO: "2026-12-01",
+    minutes: 2,
     title: "Hello, and why this site is built by hand",
     excerpt: "No frameworks, no build step, one small Worker. A note on how this site is made, and what the analytics actually measure.",
     url: "/posts/hello",

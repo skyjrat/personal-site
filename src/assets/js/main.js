@@ -68,7 +68,7 @@
     var a = document.createElement("a");
     a.className = "post reveal";
     a.href = p.url || "#";
-    if (p.date) a.appendChild(span("post-date", p.date));
+    if (p.date) a.appendChild(span("post-date", p.date + (p.minutes ? " · " + p.minutes + " min" : "")));
     a.appendChild(span("post-title", p.title));
     if (p.excerpt) a.appendChild(span("post-excerpt", p.excerpt));
     li.appendChild(a);
@@ -165,6 +165,41 @@
         btn.disabled = false;
       });
   });
+})();
+
+// --------------------------- post navigation ---------------------------
+(function () {
+  var nav = document.getElementById("post-nav");
+  var posts = window.POSTS || [];
+  if (!nav || !posts.length) return;
+  var current = location.pathname.replace(/\.html$/, "");
+  var index = -1;
+  for (var i = 0; i < posts.length; i++) {
+    if (posts[i].url === current) { index = i; break; }
+  }
+  if (index === -1) return;
+
+  function link(post, label) {
+    var a = document.createElement("a");
+    a.className = "post-nav-link";
+    a.href = post.url;
+    var l = document.createElement("span");
+    l.className = "post-nav-label";
+    l.textContent = label;
+    var t = document.createElement("span");
+    t.className = "post-nav-title";
+    t.textContent = post.title;
+    a.appendChild(l);
+    a.appendChild(t);
+    return a;
+  }
+  // posts.js is newest-first: index-1 is the newer post, index+1 the older.
+  if (index > 0) nav.appendChild(link(posts[index - 1], "\u2190 Newer"));
+  if (index < posts.length - 1) {
+    var older = link(posts[index + 1], "Older \u2192");
+    older.classList.add("next");
+    nav.appendChild(older);
+  }
 })();
 
 // ------------------------------ footer ------------------------------
