@@ -34,6 +34,7 @@ import {
   slugify,
   verifyPassword,
 } from "../src/worker.js";
+import { renderMarkdown as renderMarkdownAsset } from "../src/assets/js/markdown.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1147,4 +1148,26 @@ test("POST preview renders unsaved input without saving anything", async () => {
   }, cookie));
   assert.equal(bad.status, 200);
   assert.match(await bad.text(), /class="form-errors"/);
+});
+
+test("the shared markdown.js asset renders the same subset as the Worker export", () => {
+  assert.match(renderMarkdownAsset("# Hi\n\n**bold** and `code`."), /<h2>Hi<\/h2>/);
+  assert.match(renderMarkdownAsset("# Hi\n\n**bold** and `code`."), /<strong>bold<\/strong> and <code>code<\/code>/);
+  assert.doesNotMatch(renderMarkdownAsset("<script>alert(1)</script>"), /<script>/);
+  assert.doesNotMatch(renderMarkdownAsset("[bad](javascript:alert(1))"), /javascript:/);
+});
+
+test("post forms carry the live preview box wired to the shared renderer", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  for (const path of ["/admin/posts/new", "/admin/posts/hello/edit"]) {
+    const res = await call(env, path, { headers: { cookie } });
+    assert.equal(res.status, 200, path);
+    const body = await res.text();
+    assert.match(body, /id="live-preview"/, path);
+    assert.match(body, /id="post-body"/, path);
+    assert.match(body, /type="module" nonce=/, path);
+    assert.match(body, /from "\/js\/markdown\.js"/, path);
+    assert.match(body, /Live preview/, path);
+  }
 });

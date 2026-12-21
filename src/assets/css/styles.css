@@ -1248,6 +1248,51 @@ html[data-theme="dark"] .status-published {
   color: var(--text-muted);
 }
 
+.editor-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
+  gap: 2rem;
+  align-items: start;
+}
+
+.editor-layout .admin-form {
+  max-width: none;
+}
+
+.preview-box {
+  padding: 1.2rem 1.4rem 1.4rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+
+.preview-head {
+  margin: 0 0 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.preview-body {
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  .editor-layout {
+    grid-template-columns: 1fr;
+  }
+  .preview-box {
+    position: static;
+    max-height: none;
+  }
+}
+
 .preview-banner {
   padding: 0.7rem 1rem;
   font-family: var(--font-mono);
