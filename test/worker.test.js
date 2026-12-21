@@ -29,6 +29,8 @@ import {
   readingMinutes,
   renderMarkdown,
   validateContact,
+  validateProject,
+  slugify,
   verifyPassword,
 } from "../src/worker.js";
 
@@ -311,7 +313,13 @@ class RouterDB {
           db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
           return { success: true, meta: { changes: 1 } };
         }
-        if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2] });
+        if (sql.startsWith("INSERT INTO projects")) {
+          db.projects.set(a[0], { slug: a[0], title: a[1], blurb: a[2], tags: a[3], url: a[4], sort_order: a[5], visible: a[6], updated_at: a[7] });
+        } else if (sql.startsWith("UPDATE projects SET")) {
+          const row = db.projects.get(a[7]);
+          if (row) Object.assign(row, { title: a[0], blurb: a[1], tags: a[2], url: a[3], sort_order: a[4], visible: a[5], updated_at: a[6] });
+        } else if (sql.startsWith("DELETE FROM projects WHERE slug")) db.projects.delete(a[0]);
+        else if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2] });
         else if (sql.startsWith("DELETE FROM sessions WHERE expires_at")) {
           for (const [k, v] of db.sessions) if (v.expires_at < a[0]) db.sessions.delete(k);
         } else if (sql.startsWith("DELETE FROM sessions WHERE token")) db.sessions.delete(a[0]);
@@ -344,6 +352,9 @@ class RouterDB {
         }
         if (sql.startsWith("SELECT COUNT(*) AS n FROM projects")) return { n: db.projects.size };
         if (sql.startsWith("SELECT COUNT(*) AS n FROM posts")) return { n: db.posts.size };
+        if (sql.startsWith("SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects WHERE slug")) {
+          return db.projects.get(a[0]) || null;
+        }
         if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts WHERE slug")) {
           const row = db.posts.get(a[0]);
           return row && row.status === "published" ? row : null;
@@ -360,6 +371,11 @@ class RouterDB {
           for (const r of inRange) if (filter(r)) counts.set(r[key], (counts.get(r[key]) || 0) + 1);
           return [...counts.entries()].map(([k, n]) => ({ [key]: k, n })).sort((x, y) => y.n - x.n || String(x[key]).localeCompare(String(y[key])));
         };
+        if (sql.startsWith("SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects ORDER BY")) {
+          return {
+            results: [...db.projects.values()].sort((x, y) => x.sort_order - y.sort_order || x.slug.localeCompare(y.slug)),
+          };
+        }
         if (sql.startsWith("SELECT slug, title, blurb")) {
           return {
             results: [...db.projects.values()]
@@ -850,4 +866,106 @@ test("GET /feed.xml and /sitemap.xml are generated from published posts", async 
 test("GET / without a database binding fails closed with 503", async () => {
   const env = { ASSETS: fakeAssets() };
   assert.equal((await call(env, "/")).status, 503);
+});
+
+// ---------------------------------------------------------------------------
+// Projects admin (Phase 2)
+// ---------------------------------------------------------------------------
+
+test("slugify and validateProject accept good input and derive slugs", () => {
+  assert.equal(slugify("Hello, World! 2026"), "hello-world-2026");
+  const ok = validateProject({ title: "My Project", slug: "", blurb: "A thing.", tags: " A , B ", url: "https://example.com/x", sort_order: "2", visible: "on" });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.slug, "my-project");
+  assert.equal(ok.value.tags, "A, B");
+  assert.equal(ok.value.visible, true);
+  const hidden = validateProject({ title: "T", slug: "t", blurb: "B", url: "http://example.com" });
+  assert.equal(hidden.ok, true);
+  assert.equal(hidden.value.visible, false);
+  assert.equal(hidden.value.sort_order, 0);
+});
+
+test("validateProject rejects bad slugs, URLs, sort order and empty fields", () => {
+  const base = { title: "T", slug: "ok", blurb: "B", url: "https://example.com" };
+  assert.equal(validateProject({ ...base, title: "" }).ok, false);
+  assert.equal(validateProject({ ...base, slug: "Bad Slug!" }).ok, false);
+  assert.equal(validateProject({ ...base, slug: "-leading" }).ok, false);
+  assert.equal(validateProject({ ...base, url: "javascript:alert(1)" }).ok, false);
+  assert.equal(validateProject({ ...base, url: "//evil.example" }).ok, false);
+  assert.equal(validateProject({ ...base, url: "ftp://example.com" }).ok, false);
+  assert.equal(validateProject({ ...base, sort_order: "10000" }).ok, false);
+  assert.equal(validateProject({ ...base, sort_order: "-1" }).ok, false);
+  assert.equal(validateProject({ ...base, blurb: "" }).ok, false);
+});
+
+async function loginAs(env) {
+  const login = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }));
+  assert.equal(login.status, 302);
+  return (login.headers.get("set-cookie") || "").split(";")[0];
+}
+
+const postForm = (fields, cookie) => ({
+  method: "POST",
+  headers: { "content-type": "application/x-www-form-urlencoded", ...(cookie ? { cookie } : {}) },
+  body: new URLSearchParams(fields).toString(),
+});
+
+test("unauthenticated /admin/projects redirects to login", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/admin/projects");
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get("location"), /\/admin\/login$/);
+});
+
+test("projects CRUD: create, list, edit (slug immutable), duplicate rejected, delete", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+
+  const list = await call(env, "/admin/projects", { headers: { cookie } });
+  assert.equal(list.status, 200);
+  assert.match(await list.text(), /New project/);
+
+  const created = await call(env, "/admin/projects", postForm({
+    title: "Second Site", slug: "", blurb: "Another thing.", tags: "Web, D1", url: "https://example.com", sort_order: "1", visible: "on",
+  }, cookie));
+  assert.equal(created.status, 303);
+  assert.match(created.headers.get("location"), /\/admin\/projects$/);
+  assert.equal(db.projects.get("second-site").title, "Second Site");
+  assert.equal(db.projects.get("second-site").visible, 1);
+
+  const dup = await call(env, "/admin/projects", postForm({
+    title: "Again", slug: "second-site", blurb: "Dup.", url: "https://example.com",
+  }, cookie));
+  assert.equal(dup.status, 200); // re-rendered form, not a redirect
+  assert.match(await dup.text(), /already exists/);
+
+  const editPage = await call(env, "/admin/projects/second-site/edit", { headers: { cookie } });
+  assert.equal(editPage.status, 200);
+  const editHtml = await editPage.text();
+  assert.match(editHtml, /value="Second Site"/);
+  assert.match(editHtml, /<input type="text" value="second-site" disabled \/>/);
+
+  const updated = await call(env, "/admin/projects/second-site", postForm({
+    title: "Second Site Renamed", slug: "ignored-new-slug", blurb: "Updated blurb.", tags: "", url: "https://example.org", sort_order: "5",
+  }, cookie));
+  assert.equal(updated.status, 303);
+  assert.equal(db.projects.get("second-site").title, "Second Site Renamed");
+  assert.equal(db.projects.get("second-site").visible, 0);
+  assert.equal(db.projects.has("ignored-new-slug"), false);
+
+  const deleted = await call(env, "/admin/projects/second-site/delete", postForm({}, cookie));
+  assert.equal(deleted.status, 303);
+  assert.equal(db.projects.has("second-site"), false);
+  assert.equal((await call(env, "/admin/projects/second-site/edit", { headers: { cookie } })).status, 404);
+});
+
+test("projects create with invalid input re-renders the form with errors and saves nothing", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const res = await call(env, "/admin/projects", postForm({
+    title: "", slug: "BAD SLUG", blurb: "", url: "javascript:alert(1)", sort_order: "x",
+  }, cookie));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /class="form-errors"/);
+  assert.equal(db.projects.size, 0);
 });

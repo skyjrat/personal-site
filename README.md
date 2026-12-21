@@ -65,7 +65,7 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 
 ## Edit the content
 
-Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered by the Worker on each request — there are no post files or hand-maintained lists to edit. The admin CRUD pages for both land in Phases 2–3; until then, seed data in `src/worker.js` (`SEED_PROJECTS` / `SEED_POSTS`) is what a fresh database starts with, and the only thing to edit by hand is:
+Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered by the Worker on each request — there are no post files or hand-maintained lists to edit. Projects are managed from the admin panel at `/admin/projects` (create/edit/delete, visibility and sort order; slugs are permanent once created). Post CRUD lands in Phase 3; until then, seed data in `src/worker.js` (`SEED_PROJECTS` / `SEED_POSTS`) is what a fresh database starts with, and the only thing to edit by hand is:
 
 - **Intro / links** — in [`src/assets/index.html`](src/assets/index.html): the hero, "Find me" section, and footer admin link. The project grid and Writing list are replaced by the Worker from D1 via the `<!--PROJECTS-->` / `<!--POSTS-->` placeholders.
 - **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.

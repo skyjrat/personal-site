@@ -6,9 +6,10 @@
      /            → public site (static assets: current design)
      /css, /js…   → static assets
      (unknown)    → styled 404 page (asset, via not_found_handling)
-     /admin        → private admin panel (session required) — analytics dashboard
-     /admin/login  → password login (public form, rate-limited)
-     /admin/logout → ends the session
+     /admin           → private admin panel (session required) — analytics dashboard
+     /admin/login     → password login (public form, rate-limited)
+     /admin/logout    → ends the session
+     /admin/projects  → projects CRUD (session required)
      /hub          → legacy name — 301-redirects to the matching /admin path
      /track        → privacy-friendly view tracking (public pixel, flood-valved)
 
@@ -992,6 +993,7 @@ function adminPage(s, nonce) {
     <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
     <div class="nav-right">
       <span class="nav-badge">private</span>
+      <a href="/admin/projects" class="nav-projects-link">Projects</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
         <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>
@@ -1087,6 +1089,213 @@ function adminPage(s, nonce) {
       nonce
     )
   );
+}
+
+// ---------------------------------------------------------------------------
+// Projects admin (Phase 2) — CRUD behind the existing session gate in
+// handleAdmin(). Plain HTML form POSTs with 303 redirects (works with
+// JS off); all validation is server-side, slugs are immutable once
+// created, and only http(s) project URLs are accepted.
+// ---------------------------------------------------------------------------
+
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function slugify(title) {
+  return String(title || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function validateProject(data, { isNew = true } = {}) {
+  const fields = {
+    title: String(data.title ?? "").trim(),
+    slug: String(data.slug ?? "").trim().toLowerCase(),
+    blurb: String(data.blurb ?? "").trim(),
+    tags: String(data.tags ?? "").trim(),
+    url: String(data.url ?? "").trim(),
+    sort_order: String(data.sort_order ?? "").trim(),
+    visible: ["on", "1", "true", "yes"].includes(String(data.visible ?? "").toLowerCase()),
+  };
+  const errors = [];
+  if (!fields.title) errors.push("Title is required.");
+  else if (fields.title.length > 120) errors.push("Title must be 120 characters or fewer.");
+  if (isNew && !fields.slug) fields.slug = slugify(fields.title);
+  if (!SLUG_RE.test(fields.slug)) {
+    errors.push("Slug must start with a letter or number and contain only lowercase letters, numbers, hyphens, or underscores (max 64 characters).");
+  }
+  if (!fields.blurb) errors.push("Blurb is required.");
+  else if (fields.blurb.length > 1000) errors.push("Blurb must be 1000 characters or fewer.");
+  const tags = fields.tags.split(",").map((t) => t.trim()).filter(Boolean);
+  if (fields.tags.length > 200) errors.push("Tags must be 200 characters or fewer.");
+  if (tags.some((t) => t.length > 40)) errors.push("Each tag must be 40 characters or fewer.");
+  if (!fields.url) errors.push("URL is required.");
+  else if (fields.url.length > 500 || !/^https?:\/\//i.test(fields.url) || !isSafeUrl(fields.url)) {
+    errors.push("URL must be a full http:// or https:// address.");
+  }
+  let sortOrder = 0;
+  if (fields.sort_order) {
+    if (!/^\d+$/.test(fields.sort_order) || Number(fields.sort_order) > 9999) {
+      errors.push("Sort order must be a whole number from 0 to 9999.");
+    } else sortOrder = Number(fields.sort_order);
+  }
+  if (errors.length) return { ok: false, errors, fields };
+  return {
+    ok: true,
+    fields,
+    value: { title: fields.title, slug: fields.slug, blurb: fields.blurb, tags: tags.join(", "), url: fields.url, sort_order: sortOrder, visible: fields.visible },
+  };
+}
+
+async function listProjects(env) {
+  const res = await env.DB.prepare(
+    "SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects ORDER BY sort_order ASC, slug ASC"
+  ).all();
+  return res.results || [];
+}
+
+async function getProject(env, slug) {
+  return env.DB.prepare(
+    "SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects WHERE slug = ?"
+  ).bind(slug).first();
+}
+
+function adminShell(title, body, nonce, active) {
+  const nav = (href, label) =>
+    `<a class="nav-links-a"${href === active ? ' aria-current="page"' : ""} href="${href}">${label}</a>`;
+  return html(PAGE_SHELL(title, `<header class="site-header">
+  <nav class="nav container" aria-label="Primary">
+    <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
+    <div class="nav-right">
+      <span class="nav-badge">private</span>
+      ${nav("/admin", "Traffic")}
+      ${nav("/admin/projects", "Projects")}
+      <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
+    </div>
+  </nav>
+</header>
+<main id="main" class="admin-page">
+  <section class="section"><div class="container">
+${body}
+  </div></section>
+</main>`, nonce));
+}
+
+function projectsListPage(rows, nonce) {
+  const items = rows.length
+    ? rows.map((pr) => `<li class="admin-row">
+      <div class="admin-row-main">
+        <strong>${escapeHtml(pr.title)}</strong>
+        <span class="mono">/${escapeHtml(pr.slug)}</span>
+        <span class="muted">order ${pr.sort_order} · ${pr.visible ? "visible" : "hidden"}</span>
+        <span class="muted">${escapeHtml(pr.url)}</span>
+      </div>
+      <div class="admin-row-actions">
+        <a class="btn btn-ghost" href="/admin/projects/${encodeURIComponent(pr.slug)}/edit">Edit</a>
+        <form method="post" action="/admin/projects/${encodeURIComponent(pr.slug)}/delete" class="inline-form js-confirm" data-confirm="Delete project \"${escapeHtml(pr.title)}\"? This cannot be undone."><button class="btn btn-ghost" type="submit">Delete</button></form>
+      </div>
+    </li>`).join("")
+    : `<li class="muted">No projects yet — add the first one.</li>`;
+  return adminShell("skyjrat — projects", `<div class="section-head">
+      <h1 class="section-title">Projects</h1>
+      <a class="btn btn-primary" href="/admin/projects/new">New project</a>
+    </div>
+    <ul class="admin-list">${items}</ul>
+    <p><a href="/admin">← back to traffic</a></p>
+    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/projects");
+}
+
+function projectFormPage({ mode, fields, errors }, nonce) {
+  const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
+  const input = (name, value, attrs = "") => `<input type="text" name="${name}" value="${escapeHtml(value ?? "")}" ${attrs} />`;
+  const f = (label, control, hint) => `<div class="field"><label>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
+  return adminShell(
+    `skyjrat — ${mode === "new" ? "new project" : "edit project"}`,
+    `<h1 class="section-title">${mode === "new" ? "New project" : "Edit project"}</h1>
+    ${errHtml}
+    <form class="admin-form" method="post" action="${mode === "new" ? "/admin/projects" : "/admin/projects/" + encodeURIComponent(fields.slug)}">
+      ${f("Title", input("title", fields.title, "required"))}
+      ${f("Slug", mode === "new" ? input("slug", fields.slug) : `<input type="text" value="${escapeHtml(fields.slug)}" disabled />`, mode === "new" ? "Lowercase, hyphens or underscores. Leave blank to derive it from the title." : "Slugs are permanent — this URL never changes.")}
+      ${f("Blurb", `<textarea name="blurb" rows="4" required>${escapeHtml(fields.blurb ?? "")}</textarea>`)}
+      ${f("Tags", input("tags", fields.tags), "Comma-separated, e.g. Cloudflare Workers, D1")}
+      ${f("URL", input("url", fields.url, "required"), "Full http:// or https:// address")}
+      ${f("Sort order", input("sort_order", fields.sort_order ?? "0"), "Lower sorts first")}
+      <label class="check-row"><input type="checkbox" name="visible" ${fields.visible ? "checked" : ""} /> Visible on the public site</label>
+      <div class="form-actions">
+        <button class="btn btn-primary" type="submit">${mode === "new" ? "Create project" : "Save changes"}</button>
+        <a class="btn btn-ghost" href="/admin/projects">Cancel</a>
+      </div>
+    </form>`,
+    nonce,
+    "/admin/projects"
+  );
+}
+
+async function readProjectForm(req) {
+  try {
+    const fd = await req.formData();
+    const data = {};
+    for (const key of ["title", "slug", "blurb", "tags", "url", "sort_order", "visible"]) data[key] = fd.get(key) ?? "";
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+const redirectToProjects = (req) => new Response(null, { status: 303, headers: { location: new URL("/admin/projects", req.url).href } });
+
+async function handleProjects(req, url, env, nonce) {
+  const p = url.pathname;
+  const slugMatch = p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(edit|delete)$/);
+  const editMatch = p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)\/edit$/);
+  if (p === "/admin/projects" && req.method === "GET") {
+    return projectsListPage(await listProjects(env), nonce);
+  }
+  if (p === "/admin/projects/new" && req.method === "GET") {
+    return projectFormPage({ mode: "new", fields: { title: "", slug: "", blurb: "", tags: "", url: "", sort_order: "0", visible: true } }, nonce);
+  }
+  if (p === "/admin/projects" && req.method === "POST") {
+    const data = await readProjectForm(req);
+    if (!data) return new Response("Bad request", { status: 400 });
+    const checked = validateProject(data, { isNew: true });
+    if (!checked.ok) return projectFormPage({ mode: "new", fields: checked.fields, errors: checked.errors }, nonce);
+    if (await getProject(env, checked.value.slug)) {
+      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`A project with slug "${checked.value.slug}" already exists.`] }, nonce);
+    }
+    const now = Date.now();
+    try {
+      await env.DB.prepare("INSERT INTO projects (slug, title, blurb, tags, url, sort_order, visible, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(checked.value.slug, checked.value.title, checked.value.blurb, checked.value.tags, checked.value.url, checked.value.sort_order, checked.value.visible ? 1 : 0, now).run();
+    } catch {
+      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`Could not create project "${checked.value.slug}" — it may already exist.`] }, nonce);
+    }
+    homeCache = null;
+    return redirectToProjects(req);
+  }
+  if (editMatch && req.method === "GET") {
+    const project = await getProject(env, editMatch[1]);
+    if (!project) return new Response("Not found", { status: 404 });
+    return projectFormPage({ mode: "edit", fields: { title: project.title, slug: project.slug, blurb: project.blurb, tags: project.tags, url: project.url, sort_order: String(project.sort_order), visible: !!project.visible } }, nonce);
+  }
+  if (slugMatch && req.method === "POST" && slugMatch[2] === "delete") {
+    await env.DB.prepare("DELETE FROM projects WHERE slug = ?").bind(slugMatch[1]).run();
+    homeCache = null;
+    return redirectToProjects(req);
+  }
+  if (p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)$/) && req.method === "POST") {
+    const slug = p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)$/)[1];
+    const existing = await getProject(env, slug);
+    if (!existing) return new Response("Not found", { status: 404 });
+    const data = await readProjectForm(req);
+    if (!data) return new Response("Bad request", { status: 400 });
+    const checked = validateProject({ ...data, slug }, { isNew: false });
+    if (!checked.ok) return projectFormPage({ mode: "edit", fields: { ...checked.fields, slug }, errors: checked.errors }, nonce);
+    await env.DB.prepare("UPDATE projects SET title = ?, blurb = ?, tags = ?, url = ?, sort_order = ?, visible = ?, updated_at = ? WHERE slug = ?")
+      .bind(checked.value.title, checked.value.blurb, checked.value.tags, checked.value.url, checked.value.sort_order, checked.value.visible ? 1 : 0, Date.now(), slug).run();
+    homeCache = null;
+    return redirectToProjects(req);
+  }
+  return new Response("Not found", { status: 404 });
 }
 
 // ---------------------------------------------------------------------------
@@ -1458,6 +1667,9 @@ async function handleAdmin(req, url, env, nonce) {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
     return adminPage(stats, nonce);
   }
+  if (p === "/admin/projects" || p.startsWith("/admin/projects/")) {
+    return await handleProjects(req, url, env, nonce);
+  }
   return new Response("Not found", { status: 404 });
 }
 
@@ -1571,6 +1783,8 @@ export {
   readingMinutes,
   renderMarkdown,
   validateContact,
+  validateProject,
+  slugify,
   normalizeTrackPath,
   trackAllowed,
   verifyPassword,
