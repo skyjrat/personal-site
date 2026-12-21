@@ -18,8 +18,10 @@ import {
   getAuthConfig,
   getSessionToken,
   hashToken,
+  inBurst,
   injectNonce,
   issueSession,
+  normalizeTrackPath,
   trackAllowed,
   verifyPassword,
 } from "../src/worker.js";
@@ -467,4 +469,64 @@ test("/track records bucketed referrers and sanitises spoofed paths", async () =
     db.pageviews.map((r) => [r.path, r.referrer, r.country]),
     [["/posts/hello", "github", "-"], ["/", "direct", "-"]],
   );
+});
+
+test("normalizeTrackPath only records home and /posts/<slug>", () => {
+  assert.equal(normalizeTrackPath("/"), "/");
+  assert.equal(normalizeTrackPath("/posts/hello"), "/posts/hello");
+  assert.equal(normalizeTrackPath("/posts/hello.html"), "/posts/hello"); // clean-URL form
+  assert.equal(normalizeTrackPath("/posts/My-Post-2"), "/posts/My-Post-2");
+  assert.equal(normalizeTrackPath("/admin"), "/404"); // spoofed admin traffic
+  assert.equal(normalizeTrackPath("/css/styles.css"), "/404");
+  assert.equal(normalizeTrackPath("/no-such-page"), "/404");
+  assert.equal(normalizeTrackPath("/posts/"), "/404");
+  assert.equal(normalizeTrackPath("/posts/a/b"), "/404");
+  assert.equal(normalizeTrackPath("//evil.example"), "/404");
+  assert.equal(normalizeTrackPath("https://evil.example/x"), "/");
+  assert.equal(normalizeTrackPath(""), "/");
+  assert.equal(normalizeTrackPath(undefined), "/");
+  assert.equal(normalizeTrackPath("/posts/" + "a".repeat(300)), "/");
+});
+
+test("inBurst only trips above the global threshold", () => {
+  // Threshold is 2000 (TRACK_BURST_THRESHOLD in worker.js) — kept as a
+  // literal here because workerd only allows function named exports.
+  assert.equal(inBurst(0), false);
+  assert.equal(inBurst(2000), false);
+  assert.equal(inBurst(2001), true);
+});
+
+test("/track collapses non-page paths to /404 and normalises .html", async () => {
+  const { env, db } = makeEnv();
+  await call(env, "/track", postJson("/track", { p: "/admin", r: "" }));
+  await call(env, "/track", postJson("/track", { p: "/posts/hello.html", r: "" }));
+  await call(env, "/track", postJson("/track", { p: "/definitely-fabricated", r: "" }));
+  assert.deepEqual(db.pageviews.map((r) => r.path), ["/404", "/posts/hello", "/404"]);
+});
+
+test("/track samples (does not record everything) during a burst", async () => {
+  const { env, db } = makeEnv();
+  const now = Date.now();
+  for (let i = 0; i <= 2000; i++) { // seed just past the burst threshold
+    db.pageviews.push({ path: "/", ts: now, country: "-", referrer: "direct" });
+  }
+  const before = db.pageviews.length;
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await call(env, "/track", postJson("/track", { p: "/", r: "" }))).status, 204);
+  }
+  const recorded = db.pageviews.length - before;
+  // 10% sampling: expect ~3; >8 would mean the valve is not shedding.
+  assert.ok(recorded <= 8, `expected burst sampling to shed most hits, recorded ${recorded}/30`);
+});
+
+test("dashboard chart is decorative with a visually-hidden data table", async () => {
+  const { env, db } = makeEnv();
+  db.pageviews.push({ path: "/", ts: Date.now(), country: "GB", referrer: "direct" });
+  const login = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }));
+  const raw = (login.headers.get("set-cookie") || "").split(";")[0].slice(4);
+  const dash = await call(env, "/admin", { headers: { cookie: `sid=${raw}` } });
+  const body = await dash.text();
+  assert.match(body, /<div class="chart" aria-hidden="true">/);
+  assert.match(body, /<table class="visually-hidden"><caption>Daily views by day \(UTC\)<\/caption>/);
+  assert.match(body, /<th scope="row">\d{4}-\d{2}-\d{2}<\/th><td>1<\/td>/);
 });

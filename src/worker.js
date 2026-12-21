@@ -329,6 +329,19 @@ const TRACK_LIMIT = 200; // per IP…
 const TRACK_WINDOW_MS = 10 * 60 * 1000; // …per 10-minute window
 const TRACK_MAP_CAP = 4000; // entries before a full (crude) eviction
 
+// Burst sampling: normal traffic is recorded 100% (exact counts matter
+// for a personal dashboard). Only once a global burst threshold is hit —
+// far above anything this site should ever see — do we sample, so a
+// distributed flood can't burn the D1 write quota either. The per-IP
+// valve above is the cheap first line; this is the global second line.
+const TRACK_BURST_THRESHOLD = 2000; // pageviews recorded in the window…
+const TRACK_BURST_WINDOW_MS = 10 * 60 * 1000; // …last 10 minutes
+const TRACK_SAMPLE_RATE = 0.1; // above the threshold, record ~1 in 10
+
+function inBurst(recentCount) {
+  return recentCount > TRACK_BURST_THRESHOLD;
+}
+
 const trackBuckets = new Map(); // ip -> { n, resetAt }
 
 function trackAllowed(ip) {
@@ -374,6 +387,20 @@ function bucketReferrer(raw, ownHost) {
   return "other";
 }
 
+// Only real page loads are recorded, by pattern. The site is exactly two
+// kinds of page: the home page and /posts/<slug> — so anything else the
+// client claims (a fabricated top page, /admin, /css/…) collapses to a
+// single "/404" bucket. That keeps a "people are looking for X" volume
+// signal without letting anyone invent dashboard entries. New top-level
+// pages: add a branch here.
+function normalizeTrackPath(raw) {
+  if (typeof raw !== "string" || raw.length > 200 || !raw.startsWith("/")) return "/";
+  if (raw === "/") return "/";
+  const m = raw.match(/^\/posts\/([A-Za-z0-9][A-Za-z0-9-]*)(?:\.html)?$/);
+  if (m) return "/posts/" + m[1];
+  return "/404";
+}
+
 async function handleTrack(req, env) {
   if (req.method !== "POST") {
     return new Response("Method not allowed", {
@@ -398,13 +425,25 @@ async function handleTrack(req, env) {
     let referrer = "";
     try {
       const body = await req.json();
-      if (typeof body?.p === "string") path = body.p;
+      if (typeof body?.p === "string") path = normalizeTrackPath(body.p);
       if (typeof body?.r === "string") referrer = body.r;
     } catch {
       // malformed body — record what we can
     }
-    if (path.length > 200 || !path.startsWith("/")) path = "/";
     if (referrer.length > 300) referrer = referrer.slice(0, 300);
+
+    // Global burst guard: one D1 read per hit (reads are far cheaper than
+    // writes). Above the threshold we sample instead of recording every
+    // hit, so a distributed flood degrades the dashboard rather than the
+    // write quota.
+    const recent =
+      (await env.DB
+        .prepare("SELECT COUNT(*) AS n FROM pageviews WHERE ts >= ?")
+        .bind(Date.now() - TRACK_BURST_WINDOW_MS)
+        .first())?.n ?? 0;
+    if (inBurst(recent) && Math.random() >= TRACK_SAMPLE_RATE) {
+      return new Response(null, { status: 204 });
+    }
 
     await env.DB
       .prepare("INSERT INTO pageviews (path, ts, country, referrer) VALUES (?, ?, ?, ?)")
@@ -544,9 +583,22 @@ function adminPage(s, nonce) {
   const rangeLabel = s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
   const plural = (n) => (n === 1 ? "" : "s");
 
+  // The bars are decorative (aria-hidden): exact values live in a
+  // visually-hidden data table, so screen-reader and keyboard users get
+  // the numbers instead of 365 hover-only tooltips — and it still reads
+  // correctly with JS off, since the table is server-rendered.
+  const chartTable =
+    s.total > 0
+      ? `<table class="visually-hidden"><caption>Daily views by day (UTC)</caption><thead><tr><th scope="col">Day</th><th scope="col">Views</th></tr></thead><tbody>` +
+        series
+          .map((d) => `<tr><th scope="row">${d.d}</th><td>${d.n}</td></tr>`)
+          .join("") +
+        `</tbody></table>`
+      : "";
+
   const chart =
     s.total > 0
-      ? `<div class="chart${s.rangeDays > 90 ? " narrow" : ""}" role="img" aria-label="Daily views, last ${escapeHtml(rangeLabel)}">` +
+      ? `<div class="chart${s.rangeDays > 90 ? " narrow" : ""}" aria-hidden="true">` +
         series
           .map(
             (d) =>
@@ -554,7 +606,7 @@ function adminPage(s, nonce) {
           )
           .join("") +
         `</div>
-      <p class="chart-legend">daily views · ${escapeHtml(rangeLabel)} · days are UTC — hover a bar for details</p>`
+      <p class="chart-legend">daily views · ${escapeHtml(rangeLabel)} · days are UTC — hover a bar for details</p>${chartTable}`
       : `<p class="muted">No views yet. The moment a page load is recorded it will show up here.</p>`;
 
   const maxPath = Math.max(1, ...s.topPaths.map((r) => Number(r.n)));
@@ -877,8 +929,10 @@ export {
   getAuthConfig,
   getSessionToken,
   hashToken,
+  inBurst,
   injectNonce,
   issueSession,
+  normalizeTrackPath,
   trackAllowed,
   verifyPassword,
 };
