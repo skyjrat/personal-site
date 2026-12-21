@@ -86,7 +86,7 @@ const SCHEMA = [
   // Site content (Phase 1). projects.tags is comma-separated text.
   // posts.status is 'draft' or 'published'; posts.body is Markdown.
   "CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, title TEXT NOT NULL, blurb TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS posts (slug TEXT PRIMARY KEY, title TEXT NOT NULL, excerpt TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS posts (slug TEXT PRIMARY KEY, title TEXT NOT NULL, excerpt TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, tags TEXT NOT NULL DEFAULT '')",
   // One-row marker so ensureSeed() runs its seed inserts exactly once per
   // database — deleting every project/post later must not resurrect them.
   "CREATE TABLE IF NOT EXISTS seeded (id INTEGER PRIMARY KEY CHECK (id = 1))",
@@ -114,6 +114,22 @@ async function ensureSchema(db) {
     }
   }
   schemaReady = ok;
+  if (ok) await ensurePostTagsColumn(db);
+}
+
+// Migration for databases created before posts had a tags column:
+// CREATE TABLE IF NOT EXISTS is a no-op on existing tables, so add the
+// column explicitly when PRAGMA says it's missing. Runs once per isolate
+// via the schemaReady gate above.
+async function ensurePostTagsColumn(db) {
+  try {
+    const info = await db.prepare("PRAGMA table_info(posts)").all();
+    if (!(info.results || []).some((r) => r.name === "tags")) {
+      await db.prepare("ALTER TABLE posts ADD COLUMN tags TEXT NOT NULL DEFAULT ''").run();
+    }
+  } catch (err) {
+    console.error("posts.tags migration failed:", err);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -677,6 +693,7 @@ const SEED_POSTS = [
       "No frameworks, no build step, one small Worker. A note on how this site is made, and what the analytics actually measure.",
     date: "2026-12-01",
     status: "published",
+    tags: "meta, cloudflare",
     body: [
       "This is post number one on a rebuilt site. Everything you are reading — the pages, the theme, the private admin panel, even the analytics — is served by one small Cloudflare Worker and a few hundred lines of hand-written HTML, CSS, and JavaScript.",
       "I keep running into the same problem with personal sites: they rot. A framework gets upgraded, a build script breaks, a dependency quietly pulls in a script nobody asked for. So this rebuild has a different contract — no frameworks, no build step, no dependencies. Every byte is something I could read in an afternoon, and it will still be readable in five years.",
@@ -707,8 +724,8 @@ async function ensureSeed(db) {
     }
     for (const po of SEED_POSTS) {
       await db
-        .prepare("INSERT OR IGNORE INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(po.slug, po.title, po.excerpt, po.date, po.body, po.status, now, now)
+        .prepare("INSERT OR IGNORE INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(po.slug, po.title, po.excerpt, po.date, po.body, po.status, now, now, po.tags || "")
         .run();
     }
   } catch (err) {
@@ -1271,6 +1288,7 @@ function validatePost(data, { isNew = true } = {}) {
     slug: String(data.slug ?? "").trim().toLowerCase(),
     date: String(data.date ?? "").trim(),
     excerpt: String(data.excerpt ?? "").trim(),
+    tags: String(data.tags ?? "").trim(),
     body: String(data.body ?? ""),
     status: String(data.status ?? "").toLowerCase() === "published" ? "published" : "draft",
   };
@@ -1289,22 +1307,25 @@ function validatePost(data, { isNew = true } = {}) {
   }
   if (!dateOk) errors.push("Date must be a real calendar date in YYYY-MM-DD form.");
   if (fields.excerpt.length > 300) errors.push("Excerpt must be 300 characters or fewer.");
+  const tags = fields.tags.split(",").map((t) => t.trim()).filter(Boolean);
+  if (fields.tags.length > 200) errors.push("Tags must be 200 characters or fewer.");
+  if (tags.some((t) => t.length > 40)) errors.push("Each tag must be 40 characters or fewer.");
   if (!fields.body.trim()) errors.push("Body is required.");
   else if (fields.body.length > 50000) errors.push("Body must be 50,000 characters or fewer.");
   if (errors.length) return { ok: false, errors, fields };
-  return { ok: true, fields, value: { ...fields } };
+  return { ok: true, fields, value: { ...fields, tags: tags.join(", ") } };
 }
 
 async function listPostsAdmin(env) {
   const res = await env.DB.prepare(
-    "SELECT slug, title, excerpt, date, status, created_at, updated_at FROM posts ORDER BY date DESC, slug ASC"
+    "SELECT slug, title, excerpt, date, status, created_at, updated_at, tags FROM posts ORDER BY date DESC, slug ASC"
   ).all();
   return res.results || [];
 }
 
 async function getPostAdmin(env, slug) {
   return env.DB.prepare(
-    "SELECT slug, title, excerpt, date, body, status, created_at, updated_at FROM posts WHERE slug = ?"
+    "SELECT slug, title, excerpt, date, body, status, created_at, updated_at, tags FROM posts WHERE slug = ?"
   ).bind(slug).first();
 }
 
@@ -1340,12 +1361,14 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
     `skyjrat — ${mode === "new" ? "new post" : "edit post"}`,
     `<h1 class="section-title">${mode === "new" ? "New post" : "Edit post"}</h1>
     ${errHtml}
+    <p class="draft-restore-notice" id="draft-restore" hidden>Restored unsaved changes from <span id="draft-restore-time"></span>. <button type="button" id="draft-discard">Discard</button></p>
     <div class="editor-layout">
-    <form class="admin-form" method="post" action="${mode === "new" ? "/admin/posts" : "/admin/posts/" + encodeURIComponent(fields.slug)}">
+    <form class="admin-form" id="post-form" data-draft-key="${mode === "new" ? "skyjrat:draft:new" : "skyjrat:draft:" + encodeURIComponent(fields.slug)}" method="post" action="${mode === "new" ? "/admin/posts" : "/admin/posts/" + encodeURIComponent(fields.slug)}">
       ${f("Title", `<input type="text" id="post-title" name="title" value="${escapeHtml(fields.title ?? "")}" required />`)}
-      ${f("Slug", slugLocked ? `<input type="text" value="${escapeHtml(fields.slug)}" disabled />` : `<input type="text" name="slug" value="${escapeHtml(fields.slug ?? "")}" />`, slugLocked ? "Published slugs are permanent — this URL never changes." : "Leave blank to derive it from the title. Changeable while this post is a draft.")}
+      ${f("Slug", slugLocked ? `<input type="text" value="${escapeHtml(fields.slug)}" disabled />` : `<input type="text" id="post-slug" name="slug" value="${escapeHtml(fields.slug ?? "")}" />`, slugLocked ? "Published slugs are permanent — this URL never changes." : "Leave blank to derive it from the title. Changeable while this post is a draft.")}
       ${f("Date", `<input type="date" id="post-date" name="date" value="${escapeHtml(fields.date ?? "")}" required />`)}
-      ${f("Excerpt", `<textarea name="excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.")}
+      ${f("Excerpt", `<textarea name="excerpt" id="post-excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.")}
+      ${f("Tags", `<input type="text" id="post-tags" name="tags" value="${escapeHtml(fields.tags ?? "")}" />`, "Comma-separated, e.g. meta, cloudflare. Used for the Writing filter and search-engine keywords.")}
       ${f("Body (Markdown)", `<textarea name="body" id="post-body" rows="16" class="mono" required>${escapeHtml(fields.body ?? "")}</textarea>`, "Markdown: # headings, **bold**, `code`, fenced code blocks, lists, blockquotes, tables, links. Raw HTML is escaped, not rendered.")}
       <div class="field image-upload">
         <label>Insert image</label>
@@ -1434,6 +1457,66 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
           .catch(function (err) { uploadStatus.textContent = err.message; })
           .finally(function () { uploadBtn.disabled = false; });
       });
+
+      // Draft autosave: persist field values to localStorage on input
+      // (debounced) so a lost tab doesn't lose writing. On load, restore
+      // only when the saved draft differs from the server-rendered form;
+      // submitting clears it (a validation re-render carries the values).
+      var formEl = document.getElementById("post-form");
+      var draftKey = formEl.dataset.draftKey;
+      var slugEl = document.getElementById("post-slug");
+      var excerptEl = document.getElementById("post-excerpt");
+      var tagsEl = document.getElementById("post-tags");
+      function collectDraft() {
+        var checked = formEl.querySelector('input[name="status"]:checked');
+        return {
+          title: titleEl.value,
+          slug: slugEl ? slugEl.value : "",
+          date: dateEl.value,
+          excerpt: excerptEl.value,
+          tags: tagsEl.value,
+          body: bodyEl.value,
+          status: checked ? checked.value : "draft",
+        };
+      }
+      var draftTimer = null;
+      function scheduleDraftSave() {
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(function () {
+          try { localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), fields: collectDraft() })); } catch (e) {}
+        }, 400);
+      }
+      [titleEl, dateEl, excerptEl, tagsEl, bodyEl].concat(slugEl ? [slugEl] : []).forEach(function (el) {
+        el.addEventListener("input", scheduleDraftSave);
+      });
+      formEl.querySelectorAll('input[name="status"]').forEach(function (el) {
+        el.addEventListener("change", scheduleDraftSave);
+      });
+      try {
+        var saved = JSON.parse(localStorage.getItem(draftKey) || "null");
+        if (saved && saved.fields && JSON.stringify(saved.fields) !== JSON.stringify(collectDraft())) {
+          titleEl.value = saved.fields.title || "";
+          if (slugEl) slugEl.value = saved.fields.slug || "";
+          dateEl.value = saved.fields.date || "";
+          excerptEl.value = saved.fields.excerpt || "";
+          tagsEl.value = saved.fields.tags || "";
+          bodyEl.value = saved.fields.body || "";
+          formEl.querySelectorAll('input[name="status"]').forEach(function (el) {
+            el.checked = el.value === (saved.fields.status || "draft");
+          });
+          document.getElementById("draft-restore-time").textContent =
+            saved.at ? new Date(saved.at).toLocaleTimeString() : "";
+          document.getElementById("draft-restore").hidden = false;
+          renderLivePreview();
+        }
+      } catch (e) {}
+      document.getElementById("draft-discard").addEventListener("click", function () {
+        try { localStorage.removeItem(draftKey); } catch (e) {}
+        location.reload();
+      });
+      formEl.addEventListener("submit", function () {
+        try { localStorage.removeItem(draftKey); } catch (e) {}
+      });
     </script>`,
     nonce,
     "/admin/posts"
@@ -1444,7 +1527,7 @@ async function readPostForm(req) {
   try {
     const fd = await req.formData();
     const data = {};
-    for (const key of ["title", "slug", "date", "excerpt", "body", "status", "action"]) data[key] = fd.get(key) ?? "";
+    for (const key of ["title", "slug", "date", "excerpt", "tags", "body", "status", "action"]) data[key] = fd.get(key) ?? "";
     return data;
   } catch {
     return null;
@@ -1474,7 +1557,7 @@ async function handlePosts(req, url, env, nonce) {
     return postsListPage(await listPostsAdmin(env), nonce);
   }
   if (p === "/admin/posts/new" && req.method === "GET") {
-    return postFormPage({ mode: "new", slugLocked: false, fields: { title: "", slug: "", date: new Date().toISOString().slice(0, 10), excerpt: "", body: "", status: "draft" } }, nonce);
+    return postFormPage({ mode: "new", slugLocked: false, fields: { title: "", slug: "", date: new Date().toISOString().slice(0, 10), excerpt: "", tags: "", body: "", status: "draft" } }, nonce);
   }
   if (p === "/admin/posts" && req.method === "POST") {
     const data = await readPostForm(req);
@@ -1487,8 +1570,8 @@ async function handlePosts(req, url, env, nonce) {
     }
     const now = Date.now();
     try {
-      await env.DB.prepare("INSERT INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, now, now).run();
+      await env.DB.prepare("INSERT INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, now, now, checked.value.tags).run();
     } catch {
       return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`Could not create post "${checked.value.slug}" — it may already exist.`] }, nonce);
     }
@@ -1498,7 +1581,7 @@ async function handlePosts(req, url, env, nonce) {
   if (editMatch && req.method === "GET") {
     const post = await getPostAdmin(env, editMatch[1]);
     if (!post) return new Response("Not found", { status: 404 });
-    return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, body: post.body, status: post.status } }, nonce);
+    return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, tags: post.tags || "", body: post.body, status: post.status } }, nonce);
   }
   if (previewMatch && req.method === "GET") {
     const post = await getPostAdmin(env, previewMatch[1]);
@@ -1526,8 +1609,8 @@ async function handlePosts(req, url, env, nonce) {
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
       return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
-    await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ? WHERE slug = ?")
-      .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), slug).run();
+    await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ?, tags = ? WHERE slug = ?")
+      .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), checked.value.tags, slug).run();
     homeCache = null;
     postCache.delete(slug);
     postCache.delete(checked.value.slug);
@@ -1581,22 +1664,41 @@ function renderProjects(rows) {
     .join("");
 }
 
+function parseTags(tags) {
+  return String(tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+}
+
 function renderPostList(rows) {
   if (!rows.length) {
     return '<li class="post-empty">Nothing here yet — posts will appear here as I write them.</li>';
   }
-  return rows
+  const items = rows
     .map((po) => {
       const date = `${escapeHtml(formatPostDate(po.date))} · ${readingMinutes(po.body)} min read`;
+      const tags = parseTags(po.tags);
       return (
-        `<li><a class="post reveal" href="/posts/${escapeHtml(po.slug)}">` +
+        `<li data-tags="${escapeHtml(tags.join(" ").toLowerCase())}"><a class="post reveal" href="/posts/${escapeHtml(po.slug)}">` +
         `<span class="post-date">${date}</span>` +
         `<span class="post-title">${escapeHtml(po.title)}</span>` +
         (po.excerpt ? `<span class="post-excerpt">${escapeHtml(po.excerpt)}</span>` : "") +
+        (tags.length ? `<span class="post-tags">${tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}</span>` : "") +
         `</a></li>`
       );
     })
     .join("");
+  return items;
+}
+
+function renderTagFilter(rows) {
+  const allTags = [...new Set(rows.flatMap((po) => parseTags(po.tags)))].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  if (!allTags.length) return "";
+  // Client-side filter (main.js); no-JS still shows all posts.
+  return (
+    `<div class="tag-filter" role="group" aria-label="Filter writing by tag">` +
+    `<button type="button" class="tag-filter-btn active" data-filter="" aria-pressed="true">All</button>` +
+    allTags.map((t) => `<button type="button" class="tag-filter-btn" data-filter="${escapeHtml(t.toLowerCase())}" aria-pressed="false">${escapeHtml(t)}</button>`).join("") +
+    `</div>`
+  );
 }
 
 async function handleHome(req, env, nonce) {
@@ -1611,11 +1713,12 @@ async function handleHome(req, env, nonce) {
     await ensureSeed(env.DB);
     const [projectsRes, postsRes] = await Promise.all([
       env.DB.prepare("SELECT slug, title, blurb, tags, url, sort_order FROM projects WHERE visible = 1 ORDER BY sort_order ASC, slug ASC").all(),
-      env.DB.prepare("SELECT slug, title, excerpt, date, body FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
+      env.DB.prepare("SELECT slug, title, excerpt, date, body, tags FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
     ]);
     const shell = await fetchStaticShell(env, "/");
     const rendered = shell
       .replace("<!--PROJECTS-->", renderProjects(projectsRes.results))
+      .replace("<!--TAGFILTER-->", renderTagFilter(postsRes.results))
       .replace("<!--POSTS-->", renderPostList(postsRes.results));
     homeCache = { html: rendered, at: Date.now() };
     return stampedResponse(rendered, nonce);
@@ -1643,6 +1746,19 @@ function renderPostNav(prev, next) {
 function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   const desc = post.excerpt || post.title;
   const og = ogImage || "https://skyjrat.com/og-image.png";
+  const tags = parseTags(post.tags);
+  const ld = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    headline: post.title,
+    description: desc,
+    datePublished: post.date,
+    image: og,
+    url: `https://skyjrat.com/posts/${post.slug}`,
+    author: { "@type": "Person", name: "skyjrat" },
+    publisher: { "@type": "Organization", name: "skyjrat" },
+    ...(tags.length ? { keywords: tags.join(", ") } : {}),
+  }).replace(/<\//g, "<\\/");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1662,6 +1778,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   <link rel="canonical" href="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
   <meta name="twitter:card" content="summary" />
+  <script type="application/ld+json">${ld}</script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/css/styles.css" />
   ${THEME_SCRIPT(nonce)}
@@ -1697,6 +1814,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
         <article class="prose">
           <h1>${escapeHtml(post.title)}</h1>
           <p class="post-date"><time datetime="${escapeHtml(post.date)}">${escapeHtml(formatPostDate(post.date))}</time> · ${minutes} min read</p>
+          ${tags.length ? `<p class="post-tags">${tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}</p>` : ""}
           ${bodyHtml}
         </article>
         ${renderPostNav(prev, next)}
@@ -1734,7 +1852,7 @@ async function handlePost(req, env, nonce) {
     await ensureSchema(env.DB);
     await ensureSeed(env.DB);
     const [post, listRes] = await Promise.all([
-      env.DB.prepare("SELECT slug, title, excerpt, date, body FROM posts WHERE slug = ? AND status = 'published'").bind(slug).first(),
+      env.DB.prepare("SELECT slug, title, excerpt, date, body, tags FROM posts WHERE slug = ? AND status = 'published'").bind(slug).first(),
       env.DB.prepare("SELECT slug, title, date FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
     ]);
     if (!post) return serve404(req, env, nonce);
@@ -1771,9 +1889,9 @@ async function handleFeed(req, env) {
   try {
     await ensureSchema(env.DB);
     await ensureSeed(env.DB);
-    const res = await env.DB.prepare("SELECT slug, title, excerpt, date FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all();
+    const res = await env.DB.prepare("SELECT slug, title, excerpt, date, tags FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all();
     const items = res.results
-      .map((po) => `    <item>\n      <title>${escapeHtml(po.title)}</title>\n      <link>https://skyjrat.com/posts/${escapeHtml(po.slug)}</link>\n      <guid isPermaLink="true">https://skyjrat.com/posts/${escapeHtml(po.slug)}</guid>\n      <pubDate>${formatRfc822(po.date)}</pubDate>\n      <description>${escapeHtml(po.excerpt || po.title)}</description>\n    </item>`)
+      .map((po) => `    <item>\n      <title>${escapeHtml(po.title)}</title>\n      <link>https://skyjrat.com/posts/${escapeHtml(po.slug)}</link>\n      <guid isPermaLink="true">https://skyjrat.com/posts/${escapeHtml(po.slug)}</guid>\n      <pubDate>${formatRfc822(po.date)}</pubDate>\n      <description>${escapeHtml(po.excerpt || po.title)}</description>${parseTags(po.tags).map((t) => `\n      <category>${escapeHtml(t)}</category>`).join("")}\n    </item>`)
       .join("\n");
     const body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>skyjrat</title>\n    <link>https://skyjrat.com/</link>\n    <description>Projects and writing.</description>\n    <language>en</language>\n    <lastBuildDate>${formatRfc822(res.results[0]?.date)}</lastBuildDate>\n    <atom:link href="https://skyjrat.com/feed.xml" rel="self" type="application/rss+xml" />\n${items ? items + "\n" : ""}  </channel>\n</rss>`;
     return new Response(body, { headers: { "content-type": "application/rss+xml; charset=utf-8" } });

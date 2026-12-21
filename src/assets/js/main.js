@@ -141,6 +141,29 @@
   });
 })();
 
+// --------------------------- tag filter -----------------------------
+(function () {
+  var filter = document.querySelector(".tag-filter");
+  if (!filter) return; // only the home Writing section has one
+  var list = document.querySelector(".post-list");
+  if (!list) return;
+  var items = Array.prototype.slice.call(list.children);
+  filter.addEventListener("click", function (e) {
+    var btn = e.target.closest(".tag-filter-btn");
+    if (!btn) return;
+    filter.querySelectorAll(".tag-filter-btn").forEach(function (b) {
+      var on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    var wanted = btn.getAttribute("data-filter");
+    items.forEach(function (li) {
+      var tags = (li.getAttribute("data-tags") || "").split(" ").filter(Boolean);
+      li.classList.toggle("filtered-out", wanted !== "" && !tags.includes(wanted));
+    });
+  });
+})();
+
 // ------------------------------ footer ------------------------------
 // Not every page has a footer (e.g. 404.html) — guard against a missing
 // element so the script never throws on pages without one.

@@ -70,7 +70,7 @@ Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered
 - **Intro / links** — in [`src/assets/index.html`](src/assets/index.html): the hero, "Find me" section, and footer admin link. The project grid and Writing list are replaced by the Worker from D1 via the `<!--PROJECTS-->` / `<!--POSTS-->` placeholders.
 - **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.
 
-Post bodies are Markdown (headings, paragraphs, emphasis, code, lists, blockquotes, tables, links, images — rendered by the Worker's allowlist-only renderer, which escapes raw HTML). `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
+Post bodies are Markdown (headings, paragraphs, emphasis, code, lists, blockquotes, tables, links, images — rendered by the Worker's allowlist-only renderer, which escapes raw HTML). Posts have optional comma-separated **tags**, shown as chips on the post page, used as feed `<category>`s and JSON-LD `keywords`, and power a client-side filter above the Writing list. Post pages emit `BlogPosting` JSON-LD. The editor autosaves to `localStorage` as you type and restores unsaved changes on return (with a Discard option). `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
 
 ## Email
 

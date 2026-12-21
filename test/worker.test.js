@@ -314,14 +314,14 @@ class RouterDB {
         }
         if (sql.startsWith("INSERT OR IGNORE INTO posts")) {
           if (db.posts.has(a[0])) return { success: true, meta: { changes: 0 } };
-          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
+          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7], tags: a[8] || "" });
           return { success: true, meta: { changes: 1 } };
         }
         if (sql.startsWith("INSERT INTO posts")) {
-          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7] });
+          db.posts.set(a[0], { slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], created_at: a[6], updated_at: a[7], tags: a[8] || "" });
         } else if (sql.startsWith("UPDATE posts SET slug")) {
-          const row = db.posts.get(a[7]);
-          if (row) { db.posts.delete(a[7]); db.posts.set(a[0], { ...row, slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], updated_at: a[6] }); }
+          const row = db.posts.get(a[8]);
+          if (row) { db.posts.delete(a[8]); db.posts.set(a[0], { ...row, slug: a[0], title: a[1], excerpt: a[2], date: a[3], body: a[4], status: a[5], updated_at: a[6], tags: a[7] || "" }); }
         } else if (sql.startsWith("DELETE FROM posts WHERE slug")) db.posts.delete(a[0]);
         else if (sql.startsWith("INSERT INTO projects")) {
           db.projects.set(a[0], { slug: a[0], title: a[1], blurb: a[2], tags: a[3], url: a[4], sort_order: a[5], visible: a[6], updated_at: a[7] });
@@ -367,10 +367,10 @@ class RouterDB {
         if (sql.startsWith("SELECT slug, title, blurb, tags, url, sort_order, visible, updated_at FROM projects WHERE slug")) {
           return db.projects.get(a[0]) || null;
         }
-        if (sql.startsWith("SELECT slug, title, excerpt, date, body, status, created_at, updated_at FROM posts WHERE slug")) {
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body, status, created_at, updated_at, tags FROM posts WHERE slug")) {
           return db.posts.get(a[0]) || null;
         }
-        if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts WHERE slug")) {
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body, tags FROM posts WHERE slug")) {
           const row = db.posts.get(a[0]);
           return row && row.status === "published" ? row : null;
         }
@@ -399,23 +399,23 @@ class RouterDB {
               .sort((x, y) => x.sort_order - y.sort_order || x.slug.localeCompare(y.slug)),
           };
         }
-        if (sql.startsWith("SELECT slug, title, excerpt, date, status, created_at, updated_at FROM posts ORDER BY")) {
+        if (sql.startsWith("SELECT slug, title, excerpt, date, status, created_at, updated_at, tags FROM posts ORDER BY")) {
           return {
             results: [...db.posts.values()].sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
           };
         }
-        if (sql.startsWith("SELECT slug, title, excerpt, date, body FROM posts")) {
+        if (sql.startsWith("SELECT slug, title, excerpt, date, body, tags FROM posts")) {
           return {
             results: [...db.posts.values()]
               .filter((r) => r.status === "published")
               .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
           };
         }
-        if (sql.startsWith("SELECT slug, title, excerpt, date FROM posts")) {
+        if (sql.startsWith("SELECT slug, title, excerpt, date, tags FROM posts")) {
           return {
             results: [...db.posts.values()]
               .filter((r) => r.status === "published")
-              .map(({ slug, title, excerpt, date }) => ({ slug, title, excerpt, date }))
+              .map(({ slug, title, excerpt, date, tags }) => ({ slug, title, excerpt, date, tags }))
               .sort((x, y) => y.date.localeCompare(x.date) || x.slug.localeCompare(y.slug)),
           };
         }
@@ -453,7 +453,7 @@ class RouterDB {
   }
 }
 
-const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><div class="card-grid"><!--PROJECTS--></div><ul class="post-list"><!--POSTS--></ul><p>home</p></body>';
+const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><div class="card-grid"><!--PROJECTS--></div><div class="tag-filter-slot"><!--TAGFILTER--></div><ul class="post-list"><!--POSTS--></ul><p>home</p></body>';
 const NOT_FOUND_HTML = '<!doctype html><head></head><body><p>404</p></body>';
 
 function fakeAssets() {
@@ -1314,8 +1314,9 @@ test("upload insertion keeps \\n as a JS escape in the generated script", async 
 // newline inside a JS string, a lost \d, ...) that kill the whole module
 // in the browser while the HTML still looks fine — this can.
 function assertInlineScriptsParse(html, label) {
-  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
-    .map((m) => m[1])
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter((m) => !/src=|type="application\/ld\+json"/i.test(m[1]))
+    .map((m) => m[2])
     .filter((body) => body.trim().length > 0);
   assert.ok(scripts.length > 0, `${label}: expected at least one inline script`);
   for (const body of scripts) {
@@ -1545,4 +1546,55 @@ test("contact validation surfaces specific errors", async () => {
   const noMessage = await call(env, "/contact", postJson("/contact", { name: "A", email: "a@example.com", message: "  " }));
   assert.equal(noMessage.status, 400);
   assert.match(await noMessage.text(), /please enter a message/);
+});
+
+// ---------------------------------------------------------------------------
+// Post tags, JSON-LD, draft autosave
+// ---------------------------------------------------------------------------
+
+test("validatePost normalises tags and rejects oversized ones", () => {
+  const ok = validatePost({ title: "T", slug: "t", date: "2026-12-01", body: "x", tags: " Meta , cloudflare, , meta " });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.tags, "Meta, cloudflare, meta");
+  assert.equal(validatePost({ title: "T", slug: "t", date: "2026-12-01", body: "x", tags: "x".repeat(41) }).ok, false);
+});
+
+test("tags surface on the home filter, post page chips, feed categories and JSON-LD", async () => {
+  const { env } = makeEnv();
+  await call(env, "/"); // seed (hello has tags: meta, cloudflare)
+  const home = await (await call(env, "/")).text();
+  assert.match(home, /class="tag-filter"/);
+  assert.match(home, /data-filter="cloudflare"/);
+  assert.match(home, /data-tags="meta cloudflare"/);
+  const feed = await (await call(env, "/feed.xml")).text();
+  assert.match(feed, /<category>meta<\/category>/);
+  assert.match(feed, /<category>cloudflare<\/category>/);
+  const post = await (await call(env, "/posts/hello")).text();
+  assert.match(post, /<script type="application\/ld\+json"[^>]*>\{"@context"/);
+  assert.match(post, /"keywords":"meta, cloudflare"/);
+  assert.match(post, /class="post-tags"/);
+});
+
+test("tags persist through create and edit", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  await call(env, "/admin/posts", postForm({
+    title: "Tagged", slug: "tagged", date: "2026-12-22", body: "x", status: "draft", tags: " One, two ",
+  }, cookie));
+  assert.equal(db.posts.get("tagged").tags, "One, two");
+  await call(env, "/admin/posts/tagged", postForm({
+    title: "Tagged", slug: "tagged", date: "2026-12-22", body: "x", status: "draft", tags: "three",
+  }, cookie));
+  assert.equal(db.posts.get("tagged").tags, "three");
+});
+
+test("post forms carry draft-autosave wiring (keyed storage, restore notice)", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const fresh = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
+  assert.match(fresh, /data-draft-key="skyjrat:draft:new"/);
+  assert.match(fresh, /id="draft-restore"/);
+  assert.match(fresh, /skyjrat:draft/);
+  const edit = await (await call(env, "/admin/posts/hello/edit", { headers: { cookie } })).text();
+  assert.match(edit, /data-draft-key="skyjrat:draft:hello"/);
 });
