@@ -1290,10 +1290,10 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       var bodyEl = document.getElementById("post-body");
       var out = document.getElementById("live-preview");
       function renderLivePreview() {
-        var words = bodyEl.value.replace(/\`\`\`[\s\S]*?(\`\`\`|$)/g, " ").split(/\s+/).filter(Boolean).length;
+        var words = bodyEl.value.replace(/\`\`\`[\\s\\S]*?(\`\`\`|$)/g, " ").split(/\\s+/).filter(Boolean).length;
         out.innerHTML =
           "<h1>" + escapeHtml(titleEl.value.trim() || "Untitled") + "</h1>" +
-          "<p class=\"post-date\">" + escapeHtml(dateEl.value || "") + " · " + Math.max(1, Math.ceil(words / 200)) + " min read</p>" +
+          "<p class=\\"post-date\\">" + escapeHtml(dateEl.value || "") + " · " + Math.max(1, Math.ceil(words / 200)) + " min read</p>" +
           renderMarkdown(bodyEl.value);
       }
       [titleEl, dateEl, bodyEl].forEach(function (el) { el.addEventListener("input", renderLivePreview); });

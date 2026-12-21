@@ -1171,3 +1171,14 @@ test("post forms carry the live preview box wired to the shared renderer", async
     assert.match(body, /Live preview/, path);
   }
 });
+
+test("live preview script is not mangled by template-literal escaping", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const body = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
+  // The browser must receive literal \s in the regex and \" inside the
+  // double-quoted JS string — single backslashes here would be eaten
+  // by the worker's template literal and break the script.
+  assert.ok(body.includes("split(/\\s+/)"), "word-split regex keeps its backslash");
+  assert.ok(body.includes('"<p class=\\"post-date\\">"'), "date line quotes are escaped in the script");
+});
