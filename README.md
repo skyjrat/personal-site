@@ -1,6 +1,6 @@
 # Personal Site
 
-**Live:** <https://skyjrat.com> (custom domain, worker is the origin; `www` 301-redirects to the apex, and the `workers.dev` URL keeps working too) — deploys automatically on every push to `main`.
+**Live:** <https://skyjrat.com> (custom domain, worker is the origin; `www` 301-redirects to the apex) — deploys automatically on every push to `main`. The `workers.dev` URL, <https://personal-site.matthewrgamma.workers.dev>, serves the same deployment and is what CI smoke-tests against (GitHub runners get bot-challenged on the custom domain).
 
 A personal website served by one Cloudflare Worker:
 
@@ -60,6 +60,8 @@ npx wrangler secret put PW_DIGEST_B64URL
 ```
 
 Existing sessions stay valid until they expire; only new logins use the new password. (Sessions created before session tokens were hashed at rest are invalidated by that deploy — a one-time re-login.)
+
+- **Backup** — `npm run db:export` writes a timestamped SQL dump of the production D1 (schema + data) to `backups/` (gitignored). Run it before any risky schema change. The dump contains session-token hashes and failed-login IPs, so keep it private and never commit it.
 
 ## Edit the content
 

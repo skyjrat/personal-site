@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "wrangler dev --config wrangler.dev.jsonc",
     "deploy": "wrangler deploy",
-    "predeploy": "find src/assets -name '.DS_Store' -delete",
+    "predeploy": "find src -name \".DS_Store\" -delete",
     "db:init": "wrangler d1 execute DB --local --config wrangler.dev.jsonc --command \"CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pageviews (path TEXT NOT NULL, ts INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', referrer TEXT NOT NULL DEFAULT 'direct'); CREATE INDEX IF NOT EXISTS idx_pageviews_ts ON pageviews (ts)\"",
-    "test": "node --test test/worker.test.js"
+    "test": "node --test test/worker.test.js",
+    "db:export": "./scripts/export-db.sh"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

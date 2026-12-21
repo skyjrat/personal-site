@@ -31,6 +31,12 @@
   // No per-version preview URLs for this project; state the intent to keep
   // deploy output quiet.
   "preview_urls": false,
+  // Persist invocation + console logs to Workers Logs, queryable in the
+  // Cloudflare dashboard (that's where console.error output goes).
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true }
+  },
   "d1_databases": [
     {
       "binding": "DB",
