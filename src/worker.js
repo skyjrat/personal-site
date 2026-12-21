@@ -54,6 +54,9 @@ const MAX_PASSWORD_LEN = 256; // bounds PBKDF2 CPU cost on the login endpoint
 const SESSION_TTL_SEC = 30 * 24 * 3600; // 30 days
 const MAX_ATTEMPTS = 10; // failed logins allowed per IP…
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // …per 15-minute window
+const CONTACT_MAX_ATTEMPTS = 3; // submissions allowed per IP…
+const CONTACT_WINDOW_MS = 60 * 60 * 1000; // …per hour
+const CONTACT_FROM = "admin@skyjrat.com"; // verified sender (Email Sending)
 
 // ---------------------------------------------------------------------------
 // Schema — applied automatically on first request
@@ -69,6 +72,7 @@ const SCHEMA = [
   // edge, and a reduced referrer bucket. (raw IP: none; raw referrer: none)
   "CREATE TABLE IF NOT EXISTS pageviews (path TEXT NOT NULL, ts INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', referrer TEXT NOT NULL DEFAULT 'direct')",
   "CREATE INDEX IF NOT EXISTS idx_pageviews_ts ON pageviews (ts)",
+  "CREATE TABLE IF NOT EXISTS contact_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)",
 ];
 
 let schemaReady = false; // per-isolate flag
@@ -363,6 +367,94 @@ function withSecurityHeaders(res, nonce) {
     "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
   );
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+// ---------------------------------------------------------------------------
+// Contact form — POST /contact
+// ---------------------------------------------------------------------------
+
+// Validate a contact submission. Returns trimmed values or a generic
+// error. CR/LF are rejected in name/email (header-injection guard) and
+// lengths are bounded before the values reach an email subject/body.
+function validateContact(body) {
+  const bad = (error) => ({ ok: false, error });
+  if (!body || typeof body !== "object") return bad("invalid request");
+  const { name, email, message } = body;
+  if (typeof name !== "string" || typeof email !== "string" || typeof message !== "string") {
+    return bad("name, email and message are required");
+  }
+  const cleanName = name.trim();
+  const cleanEmail = email.trim();
+  const cleanMessage = message.trim();
+  if (!cleanName || cleanName.length > 80 || /[\r\n]/.test(cleanName)) return bad("please enter your name");
+  if (!cleanEmail || cleanEmail.length > 254 || /[\r\n]/.test(cleanEmail) || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(cleanEmail)) {
+    return bad("please enter a valid email address");
+  }
+  if (!cleanMessage || cleanMessage.length > 4000) return bad("please enter a message (up to 4000 characters)");
+  return { ok: true, name: cleanName, email: cleanEmail, message: cleanMessage };
+}
+
+async function isContactRateLimited(db, ip) {
+  const cutoff = Date.now() - CONTACT_WINDOW_MS;
+  await db.prepare("DELETE FROM contact_attempts WHERE ts < ?").bind(cutoff).run();
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM contact_attempts WHERE ip = ?")
+    .bind(ip)
+    .first();
+  return row ? row.n >= CONTACT_MAX_ATTEMPTS : false;
+}
+
+async function handleContact(req, env) {
+  if (req.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  }
+  if (!env.EMAIL) {
+    console.error("contact: EMAIL binding is missing");
+    return json({ error: "contact form is unavailable" }, 503);
+  }
+  let body;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "invalid request" }, 400);
+  }
+  // Honeypot: a filled hidden field means a bot. Pretend success so it
+  // learns nothing, and send nothing.
+  if (typeof body?.website === "string" && body.website.trim() !== "") {
+    return json({ ok: true });
+  }
+  const valid = validateContact(body);
+  if (!valid.ok) return json({ error: valid.error }, 400);
+  if (!env.DB) return json({ error: "contact form is unavailable" }, 503);
+  if (!env.EMAIL_TO) {
+    console.error("contact: EMAIL_TO secret is not set");
+    return json({ error: "contact form is unavailable" }, 503);
+  }
+
+  await ensureSchema(env.DB);
+  const ip = clientIp(req);
+  if (await isContactRateLimited(env.DB, ip)) {
+    return json({ error: "too many messages — please try again in an hour" }, 429);
+  }
+  // Record before sending so failed sends count against the limit too.
+  await env.DB
+    .prepare("INSERT INTO contact_attempts (ip, ts) VALUES (?, ?)")
+    .bind(ip, Date.now())
+    .run();
+
+  try {
+    await env.EMAIL.send({
+      to: env.EMAIL_TO,
+      from: { email: CONTACT_FROM, name: "skyjrat contact form" },
+      replyTo: { email: valid.email, name: valid.name },
+      subject: `Contact form: ${valid.name}`,
+      text: `Name: ${valid.name}\nEmail: ${valid.email}\n\n${valid.message}\n\n— sent from the skyjrat.com contact form`,
+    });
+  } catch (err) {
+    console.error("contact: email send failed:", err);
+    return json({ error: "your message could not be sent — please try again later" }, 502);
+  }
+  return json({ ok: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -928,6 +1020,8 @@ export default {
         res = await handleAdmin(req, url, env, nonce);
       } else if (p === "/track") {
         res = await handleTrack(req, env);
+      } else if (p === "/contact") {
+        res = await handleContact(req, env);
       } else if (req.method !== "GET" && req.method !== "HEAD") {
         // Static assets are read-only; don't forward writes to the platform.
         res = new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
@@ -981,6 +1075,7 @@ export {
   injectNonce,
   injectStaticSnippets,
   issueSession,
+  validateContact,
   normalizeTrackPath,
   trackAllowed,
   verifyPassword,

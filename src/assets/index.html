@@ -106,6 +106,23 @@
         <div class="contact-links">
           <a class="btn btn-primary" href="https://github.com/skyjrat">GitHub</a>
         </div>
+
+        <form id="contact-form" class="contact-form" autocomplete="on">
+          <p class="contact-lead">Or write directly — this goes to my inbox, no third parties involved.</p>
+          <label for="contact-name">Name</label>
+          <input id="contact-name" name="name" type="text" required maxlength="80" autocomplete="name" />
+          <label for="contact-email">Email</label>
+          <input id="contact-email" name="email" type="email" required maxlength="254" autocomplete="email" />
+          <label for="contact-message">Message</label>
+          <textarea id="contact-message" name="message" required maxlength="4000" rows="5"></textarea>
+          <!-- Honeypot: invisible to people, filled by bots. Left out of the
+               layout with .visually-hidden; the Worker silently drops
+               submissions where it is non-empty. -->
+          <input id="contact-website" name="website" type="text" class="visually-hidden" tabindex="-1" autocomplete="off" aria-hidden="true" />
+          <button class="btn btn-primary" type="submit">Send message</button>
+          <p id="contact-status" class="contact-status" role="status" aria-live="polite"></p>
+        </form>
+        <noscript><p class="contact-lead">The contact form needs JavaScript — find me on GitHub instead.</p></noscript>
       </div>
     </section>
   </main>

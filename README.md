@@ -74,7 +74,8 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 ## Email
 
 - `admin@skyjrat.com` — forwards to the owner's personal inbox via Cloudflare Email Routing; a **catch-all** forwards anything else addressed to the domain to the same inbox, so nothing is silently lost.
-- The domain is also onboarded for **Cloudflare Email Sending** (the `cf-bounce.*` records), which the contact form will use to send notifications *as* `admin@skyjrat.com`.
+- The domain is also onboarded for **Cloudflare Email Sending** (the `cf-bounce.*` records), which the contact form uses to send notifications *as* `admin@skyjrat.com` via a `send_email` binding (`EMAIL` in `wrangler.jsonc`, no destination restriction — the recipient comes from a secret, so the personal inbox never lands in this public repo).
+- **Contact form setup (one-time):** 1) verify your personal inbox as a *destination address* in the dashboard (Email Service → Email Sending — on the free plan only verified destinations can receive); 2) set it as a secret: `npx wrangler secret put EMAIL_TO`. Until both are done, `POST /contact` returns 503 and the form shows an error. Messages are rate-limited to 3/hour per IP and carry a honeypot field; the submitter's address becomes the `reply-to`. Locally, `wrangler dev` simulates the binding (it logs the message instead of sending), so set `EMAIL_TO` in `.dev.vars` to exercise the form end to end.
 - Managed in the Cloudflare dashboard: **Compute → Email Service → Email Routing / Email Sending**. The destination address (personal inbox) is verified there; resending the verification link is on the same page.
 - All mail DNS is created and **locked** by Cloudflare (apex MX ×3, apex SPF, routing DKIM at `cf2024-1._domainkey`, sending records at `cf-bounce.*`, DMARC `p=reject` at `_dmarc`) — so nothing in this repo touches email, and the dashboard's spoofing warning is permanently answered.
 

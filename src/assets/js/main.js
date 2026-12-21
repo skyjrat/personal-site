@@ -121,6 +121,52 @@
   });
 })();
 
+// --------------------------- contact form ---------------------------
+(function () {
+  var form = document.getElementById("contact-form");
+  if (!form) return; // only the home page has one
+  var status = document.getElementById("contact-status");
+  var btn = form.querySelector("button[type=submit]");
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (btn.disabled) return; // in flight — don't double-submit
+    btn.disabled = true;
+    status.textContent = "";
+    status.classList.remove("error");
+    fetch("/contact", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("contact-name").value,
+        email: document.getElementById("contact-email").value,
+        message: document.getElementById("contact-message").value,
+        website: document.getElementById("contact-website").value,
+      }),
+    })
+      .then(function (r) {
+        return r
+          .json()
+          .catch(function () { return {}; })
+          .then(function (d) {
+            if (r.ok) {
+              status.textContent = "Thanks — your message is on its way.";
+              form.reset();
+            } else {
+              status.textContent = d.error || "Something went wrong — please try again.";
+              status.classList.add("error");
+            }
+            btn.disabled = false;
+          });
+      })
+      .catch(function () {
+        status.textContent = "Network error — please try again.";
+        status.classList.add("error");
+        btn.disabled = false;
+      });
+  });
+})();
+
 // ------------------------------ footer ------------------------------
 // Not every page has a footer (e.g. 404.html) — guard against a missing
 // element so the script never throws on pages without one.

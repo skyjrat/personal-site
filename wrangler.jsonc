@@ -37,6 +37,12 @@
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": true }
   },
+  // Email Sending binding for the contact form. Deliberately no
+  // destination restriction here: the recipient comes from the EMAIL_TO
+  // secret at runtime, so the owner's personal inbox never lands in this
+  // public repo. On the free plan the recipient must be a verified
+  // destination address (Cloudflare dashboard → Email Service).
+  "send_email": [{ "name": "EMAIL" }],
   "d1_databases": [
     {
       "binding": "DB",

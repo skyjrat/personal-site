@@ -9,3 +9,8 @@
 PW_SALT_B64URL=YL_dLwk63iGlvwAIGPpWfQ
 PW_ITERATIONS=3000
 PW_DIGEST_B64URL=bDy_-39DgoIYnT_U25X2crd06qOHq4iTmvHlszNtYBc
+
+# Contact form recipient for local dev (wrangler dev simulates the
+# send_email binding and logs the message). /contact returns 503
+# until this is set. Production uses `wrangler secret put EMAIL_TO`.
+# EMAIL_TO=owner@example.com

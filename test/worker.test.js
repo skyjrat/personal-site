@@ -24,6 +24,7 @@ import {
   issueSession,
   normalizeTrackPath,
   trackAllowed,
+  validateContact,
   verifyPassword,
 } from "../src/worker.js";
 
@@ -278,6 +279,7 @@ class RouterDB {
   constructor() {
     this.sessions = new Map(); // hash -> { created_at, expires_at }
     this.attempts = []; // { ip, ts }
+    this.contactAttempts = []; // { ip, ts }
     this.pageviews = []; // { path, ts, country, referrer }
   }
   prepare(sql) {
@@ -295,6 +297,8 @@ class RouterDB {
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ts")) db.attempts = db.attempts.filter((r) => r.ts >= a[0]);
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ip")) db.attempts = db.attempts.filter((r) => r.ip !== a[0]);
         else if (sql.startsWith("INSERT INTO pageviews")) db.pageviews.push({ path: a[0], ts: a[1], country: a[2], referrer: a[3] });
+        else if (sql.startsWith("INSERT INTO contact_attempts")) db.contactAttempts.push({ ip: a[0], ts: a[1] });
+        else if (sql.startsWith("DELETE FROM contact_attempts WHERE ts")) db.contactAttempts = db.contactAttempts.filter((r) => r.ts >= a[0]);
         // CREATE TABLE / CREATE INDEX: no-op.
         return { success: true };
       },
@@ -306,6 +310,9 @@ class RouterDB {
         }
         if (sql.startsWith("SELECT COUNT(*) AS n FROM login_attempts")) {
           return { n: db.attempts.filter((r) => r.ip === a[0]).length };
+        }
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM contact_attempts")) {
+          return { n: db.contactAttempts.filter((r) => r.ip === a[0]).length };
         }
         if (sql.startsWith("SELECT COUNT(*) AS n, MIN(ts)")) {
           return { n: db.pageviews.length, first: db.pageviews.length ? Math.min(...db.pageviews.map((r) => r.ts)) : null };
@@ -557,4 +564,97 @@ test("injectStaticSnippets is idempotent and leaves anchor-less documents alone"
   const twice = injectStaticSnippets(once, "N2");
   assert.equal(twice, once, "second pass must not duplicate snippets");
   assert.equal(injectStaticSnippets("<p>no head or body</p>", "N"), "<p>no head or body</p>");
+});
+
+test("validateContact trims valid input and rejects bad fields", () => {
+  const good = validateContact({ name: "  Ada ", email: " ada@example.com ", message: " hi " });
+  assert.deepEqual(good, { ok: true, name: "Ada", email: "ada@example.com", message: "hi" });
+  assert.equal(validateContact({ name: "", email: "a@b.co", message: "x" }).ok, false);
+  assert.equal(validateContact({ name: "Ada", email: "not-an-email", message: "x" }).ok, false);
+  assert.equal(validateContact({ name: "Ada", email: "a@b.co", message: "" }).ok, false);
+  assert.equal(validateContact({ name: "Ada", email: "a@b.co", message: "x".repeat(4001) }).ok, false);
+  assert.equal(validateContact(null).ok, false);
+  assert.equal(validateContact({ name: "Ada\r\nBcc: evil@x.com", email: "a@b.co", message: "x" }).ok, false, "CR/LF in name is rejected");
+  assert.equal(validateContact({ name: "Ada", email: "a@b.co\r\nBcc: evil@x.com", message: "x" }).ok, false, "embedded CR/LF in email is rejected");
+});
+
+// --- /contact ---
+
+function makeContactEnv({ withBinding = true, withTo = true, failSend = false } = {}) {
+  const db = new RouterDB();
+  const sent = [];
+  const env = {
+    DB: db,
+    ASSETS: fakeAssets(),
+    ...envFromAuth(makeAuth("contact-password")),
+    EMAIL_TO: withTo ? "owner@example.com" : undefined,
+  };
+  if (withBinding) {
+    env.EMAIL = {
+      async send(message) {
+        if (failSend) throw new Error("simulated send failure");
+        sent.push(message);
+        return { messageId: "test-1" };
+      },
+    };
+  }
+  return { env, db, sent };
+}
+
+const contactPost = (data, ip = "203.0.113.7") =>
+  postJson("/contact", data, { "CF-Connecting-IP": ip });
+
+test("POST /contact sends via the binding with the right from/to/replyTo", async () => {
+  const { env, db, sent } = makeContactEnv();
+  const res = await call(env, "/contact", contactPost({ name: "Ada", email: "ada@example.com", message: "hello there" }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "owner@example.com");
+  assert.deepEqual(sent[0].from, { email: "admin@skyjrat.com", name: "skyjrat contact form" });
+  assert.deepEqual(sent[0].replyTo, { email: "ada@example.com", name: "Ada" });
+  assert.equal(sent[0].subject, "Contact form: Ada");
+  assert.match(sent[0].text, /Email: ada@example\.com/);
+  assert.match(sent[0].text, /hello there/);
+  assert.equal(db.contactAttempts.length, 1, "attempt is recorded");
+});
+
+test("POST /contact honeypot pretends success and sends nothing", async () => {
+  const { env, sent } = makeContactEnv();
+  const res = await call(env, "/contact", contactPost({ name: "Bot", email: "bot@spam.example", message: "buy stuff", website: "http://spam.example" }));
+  assert.equal(res.status, 200);
+  assert.equal(sent.length, 0);
+});
+
+test("POST /contact validates input and rejects non-POST", async () => {
+  const { env, sent } = makeContactEnv();
+  assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "nope", message: "x" }))).status, 400);
+  assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "" }))).status, 400);
+  assert.equal((await call(env, "/contact", { method: "GET" })).status, 405);
+  assert.equal(sent.length, 0);
+});
+
+test("POST /contact fails closed when binding or EMAIL_TO is missing", async () => {
+  const noBinding = makeContactEnv({ withBinding: false });
+  assert.equal((await call(noBinding.env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 503);
+  const noTo = makeContactEnv({ withTo: false });
+  assert.equal((await call(noTo.env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 503);
+});
+
+test("POST /contact rate-limits after 3 attempts per IP per hour", async () => {
+  const { env, sent } = makeContactEnv();
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 200);
+  }
+  assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 429);
+  assert.equal(sent.length, 3);
+  // A different IP is unaffected.
+  assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }, "198.51.100.9"))).status, 200);
+});
+
+test("POST /contact returns 502 (and still counts the attempt) when sending fails", async () => {
+  const { env, db, sent } = makeContactEnv({ failSend: true });
+  assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 502);
+  assert.equal(sent.length, 0);
+  assert.equal(db.contactAttempts.length, 1);
 });
