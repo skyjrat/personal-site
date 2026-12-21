@@ -1294,3 +1294,13 @@ test("a post's first uploaded image becomes its og:image", async () => {
   assert.match(body, /<meta property="og:image" content="https:\/\/skyjrat\.com\/images\/abc123def456\.png" \/>/);
   assert.doesNotMatch(body, /og:image:width/);
 });
+
+test("upload insertion keeps \\n as a JS escape in the generated script", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  const body = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
+  // A raw newline inside the generated string literal would be a
+  // SyntaxError in the browser and kill the whole module (preview +
+  // upload). The HTML source must contain the two-character escape.
+  assert.ok(body.includes('+ "\\n" + snippet + "\\n" +'), "insertion line keeps \\n escapes");
+});

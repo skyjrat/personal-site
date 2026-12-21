@@ -1379,7 +1379,7 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
       var bodyEl = document.getElementById("post-body");
       var out = document.getElementById("live-preview");
       function formatPreviewDate(iso) {
-        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+        var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(iso || "");
         if (!m) return iso || "";
         var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var month = Number(m[2]);
@@ -1419,7 +1419,7 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
             var snippet = "![" + (altEl.value.trim() || file.name.replace(/\.[^.]+$/, "")) + "](" + url + ")";
             var start = bodyEl.selectionStart || bodyEl.value.length;
             var end = bodyEl.selectionEnd || bodyEl.value.length;
-            bodyEl.value = bodyEl.value.slice(0, start) + "\n" + snippet + "\n" + bodyEl.value.slice(end);
+            bodyEl.value = bodyEl.value.slice(0, start) + "\\n" + snippet + "\\n" + bodyEl.value.slice(end);
             bodyEl.focus();
             bodyEl.setSelectionRange(start + snippet.length + 2, start + snippet.length + 2);
             fileEl.value = "";
