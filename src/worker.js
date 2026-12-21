@@ -303,6 +303,55 @@ function injectNonce(htmlText, nonce) {
     .replace(/<style\b[^>]*>/gi, stamp);
 }
 
+// The theme pre-paint script and the /track pixel are owned here, not
+// duplicated across every static HTML file: the router injects both into
+// static responses (see injectStaticSnippets), and PAGE_SHELL uses
+// THEME_SCRIPT for worker-generated pages. Both carry the request nonce.
+const THEME_SCRIPT = (nonce) => `<script id="theme-init" nonce="${nonce}">
+    // Set theme before first paint to avoid a flash of the wrong theme.
+    (function () {
+      var d = document.documentElement;
+      d.classList.add("js");
+      var saved = null;
+      try { saved = localStorage.getItem("theme"); } catch (e) {}
+      var theme = saved === "light" || saved === "dark"
+        ? saved
+        : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      d.setAttribute("data-theme", theme);
+    })();
+  </script>`;
+
+const TRACK_SCRIPT = (nonce) => `<script id="track-pixel" nonce="${nonce}">
+    // Privacy-friendly analytics: one same-origin POST per page load.
+    // No cookies, no fingerprinting, no third parties. The server side is
+    // /track in src/worker.js; it stores only the path, day, country code,
+    // and a coarse referrer bucket.
+    (function () {
+      try {
+        fetch("/track", {
+          method: "POST",
+          body: JSON.stringify({ p: location.pathname, r: document.referrer || "" }),
+          keepalive: true,
+        });
+      } catch (e) {}
+    })();
+  </script>`;
+
+// Inject the shared snippets into a static HTML document: the theme
+// script just before </head> (still synchronous, so pre-paint), the
+// pixel just before </body>. Idempotent — already-stamped markers are
+// left alone, and documents without a head/body anchor are unchanged.
+function injectStaticSnippets(htmlText, nonce) {
+  let out = htmlText;
+  if (!out.includes('id="theme-init"') && out.includes("</head>")) {
+    out = out.replace("</head>", THEME_SCRIPT(nonce) + "\n</head>");
+  }
+  if (!out.includes('id="track-pixel"') && out.includes("</body>")) {
+    out = out.replace("</body>", TRACK_SCRIPT(nonce) + "\n</body>");
+  }
+  return out;
+}
+
 function withSecurityHeaders(res, nonce) {
   const headers = new Headers(res.headers);
   headers.set("content-security-policy", buildCSP(nonce));
@@ -512,18 +561,7 @@ const PAGE_SHELL = (title, body, nonce) => `<!doctype html>
   <title>${escapeHtml(title)}</title>
   <meta name="robots" content="noindex, nofollow" />
   <link rel="stylesheet" href="/css/styles.css" />
-  <script nonce="${nonce}">
-    (function () {
-      var d = document.documentElement;
-      d.classList.add("js");
-      var saved = null;
-      try { saved = localStorage.getItem("theme"); } catch (e) {}
-      var theme = saved === "light" || saved === "dark"
-        ? saved
-        : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-      d.setAttribute("data-theme", theme);
-    })();
-  </script>
+  ${THEME_SCRIPT(nonce)}
 </head>
 <body>
 ${body}
@@ -899,12 +937,13 @@ export default {
       } else {
         // Public site: straight to the static assets platform. The platform
         // caches these; the Worker itself does no work beyond forwarding —
-        // except for HTML, which is rewritten to stamp this request's CSP
-        // nonce onto its inline <script> tags (see injectNonce()).
+        // except for HTML, which is rewritten to inject the shared theme
+        // and /track snippets and stamp this request's CSP nonce (see
+        // injectStaticSnippets() / injectNonce()).
         res = await env.ASSETS.fetch(req);
         const type = res.headers.get("content-type") || "";
         if (req.method === "GET" && type.includes("text/html")) {
-          const stamped = injectNonce(await res.text(), nonce);
+          const stamped = injectNonce(injectStaticSnippets(await res.text(), nonce), nonce);
           res = new Response(stamped, {
             status: res.status,
             statusText: res.statusText,
@@ -940,6 +979,7 @@ export {
   hashToken,
   inBurst,
   injectNonce,
+  injectStaticSnippets,
   issueSession,
   normalizeTrackPath,
   trackAllowed,

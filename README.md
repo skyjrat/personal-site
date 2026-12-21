@@ -82,4 +82,5 @@ Existing sessions stay valid until they expire; only new logins use the new pass
 - All requests pass through the Worker (`run_worker_first`) so it can attach security headers (CSP, `nosniff`, frame/permissions policy) to public responses as well as the admin panel. Public requests are then forwarded to the static-assets platform and **never touch D1** — the public site has no database dependency. The platform serves assets with `max-age=0, must-revalidate`, so the Worker's per-request work is a sub-millisecond forward — negligible at personal-site traffic.
 - Unknown paths serve a styled `404.html` (assets `not_found_handling: "404-page"`).
 - Each public page (including 404s) fires one same-origin `POST /track` per load — fire-and-forget with `keepalive`. `robots.txt` keeps search engines away from `/admin` and `/track`.
+- The theme pre-paint script and `/track` pixel are injected by the Worker into every static HTML response (single source of truth in `src/worker.js`) — static pages only carry their external `<script src>` files.
 - Only system fonts and zero third-party network requests — including for analytics.

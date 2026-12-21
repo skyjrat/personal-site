@@ -14,8 +14,10 @@
        4. Commit & push — it deploys with everything else.
 
      Content is plain HTML inside <article class="prose">: use h2/p/code/
-     pre/blockquote/ul/a. No other scripts are needed; the pixel and the
-     theme handling are already wired up.
+     pre/blockquote/ul/a. The theme pre-paint script and /track pixel are
+     injected by the Worker (src/worker.js) into every static HTML
+     response — do not add them by hand. Only the external main.js
+     <script src> in the head is needed.
      ===================================================================== -->
 <!doctype html>
 <html lang="en">
@@ -41,19 +43,6 @@
   <meta name="twitter:card" content="summary" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/css/styles.css" />
-  <script>
-    // Set theme before first paint to avoid a flash of the wrong theme.
-    (function () {
-      var d = document.documentElement;
-      d.classList.add("js");
-      var saved = null;
-      try { saved = localStorage.getItem("theme"); } catch (e) {}
-      var theme = saved === "light" || saved === "dark"
-        ? saved
-        : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-      d.setAttribute("data-theme", theme);
-    })();
-  </script>
   <script src="/js/main.js" defer></script>
 </head>
 <body>
@@ -109,18 +98,5 @@ console.log(hello);</code></pre>
       <a href="/#writing">All writing →</a>
     </div>
   </footer>
-
-  <script>
-    // Same privacy pixel as the main page — no cookies, no third parties.
-    (function () {
-      try {
-        fetch("/track", {
-          method: "POST",
-          body: JSON.stringify({ p: location.pathname, r: document.referrer || "" }),
-          keepalive: true,
-        });
-      } catch (e) {}
-    })();
-  </script>
 </body>
 </html>

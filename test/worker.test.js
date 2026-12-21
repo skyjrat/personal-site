@@ -20,6 +20,7 @@ import {
   hashToken,
   inBurst,
   injectNonce,
+  injectStaticSnippets,
   issueSession,
   normalizeTrackPath,
   trackAllowed,
@@ -342,8 +343,8 @@ class RouterDB {
   }
 }
 
-const HOME_HTML = '<!doctype html><script>(function(){})();</script><script src="/js/main.js" defer></script><p>home</p>';
-const NOT_FOUND_HTML = '<!doctype html><script>(function(){})();</script><p>404</p>';
+const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><p>home</p></body>';
+const NOT_FOUND_HTML = '<!doctype html><head></head><body><p>404</p></body>';
 
 function fakeAssets() {
   return {
@@ -380,7 +381,11 @@ test("GET / stamps inline scripts with the CSP nonce and leaves src scripts alon
   assert.ok(nonce, "CSP carries a nonce");
   assert.doesNotMatch(res.headers.get("content-security-policy"), /unsafe-inline/);
   const body = await res.text();
-  assert.equal(nonceCount(body, nonce), 1);
+  assert.equal(nonceCount(body, nonce), 2); // injected theme + pixel
+  assert.match(body, /<script id="theme-init" nonce="[^"]+">/);
+  assert.match(body, /<script id="track-pixel" nonce="[^"]+">/);
+  assert.match(body, /localStorage\.getItem\("theme"\)/);
+  assert.match(body, /fetch\("\/track"/);
   assert.match(body, /<script src="\/js\/main.js" defer><\/script>/);
 });
 
@@ -396,7 +401,10 @@ test("unknown paths serve the 404 page stamped, with status preserved", async ()
   const { env } = makeEnv();
   const res = await call(env, "/definitely-not-here");
   assert.equal(res.status, 404);
-  assert.equal(nonceCount(await res.text(), cspNonce(res)), 1);
+  const body = await res.text();
+  assert.equal(nonceCount(body, cspNonce(res)), 2);
+  assert.match(body, /id="theme-init"/);
+  assert.match(body, /id="track-pixel"/);
 });
 
 test("public assets reject non-GET/HEAD methods", async () => {
@@ -531,4 +539,22 @@ test("dashboard chart is decorative with a visually-hidden data table", async ()
   assert.match(body, /<div class="chart" aria-hidden="true">/);
   assert.match(body, /<table class="visually-hidden"><caption>Daily views by day \(UTC\)<\/caption>/);
   assert.match(body, /<th scope="row">\d{4}-\d{2}-\d{2}<\/th><td>1<\/td>/);
+});
+
+test("injectStaticSnippets injects theme before </head> and pixel before </body>", () => {
+  const bare = "<!doctype html><head><title>x</title></head><body><p>hi</p></body>";
+  const out = injectStaticSnippets(bare, "NONCE");
+  assert.ok(out.indexOf('id="theme-init"') < out.indexOf("</head>"), "theme script is in <head>");
+  assert.ok(out.indexOf('id="track-pixel"') < out.indexOf("</body>"), "pixel is before </body>");
+  assert.match(out, /<script id="theme-init" nonce="NONCE">/);
+  assert.match(out, /<script id="track-pixel" nonce="NONCE">/);
+  assert.match(out, /matchMedia\("\(prefers-color-scheme: dark\)"\)/);
+  assert.match(out, /fetch\("\/track", \{\s*method: "POST"/);
+});
+
+test("injectStaticSnippets is idempotent and leaves anchor-less documents alone", () => {
+  const once = injectStaticSnippets("<head></head><body></body>", "N1");
+  const twice = injectStaticSnippets(once, "N2");
+  assert.equal(twice, once, "second pass must not duplicate snippets");
+  assert.equal(injectStaticSnippets("<p>no head or body</p>", "N"), "<p>no head or body</p>");
 });
