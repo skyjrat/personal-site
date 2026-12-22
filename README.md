@@ -1,30 +1,33 @@
 # Personal Site
 
-**Live:** <https://skyjrat.com> (custom domain, worker is the origin; `www` 301-redirects to the apex) — deploys automatically on every push to `main`. The `workers.dev` URL, <https://personal-site.matthewrgamma.workers.dev>, serves the same deployment and is what CI smoke-tests against (GitHub runners get bot-challenged on the custom domain).
+**Live:** <https://skyjrat.com> — the Worker is the origin for the custom domain; `www.skyjrat.com` 301-redirects to the apex. Deploys automatically on every push to `main`. The `workers.dev` URL, <https://personal-site.matthewrgamma.workers.dev>, serves the same deployment and is what CI smoke-tests against (GitHub runners get bot-challenged on the custom domain).
 
-A personal website served by one Cloudflare Worker:
+A personal website served by one Cloudflare Worker — no framework, no build step, and no runtime dependencies (Wrangler is the only dev dependency):
 
-- `/` — the public site: a static HTML/CSS/JS shell (no frameworks, no build step, zero dependencies) whose Projects and Writing sections are rendered from D1
-- `/admin` — a private admin hub behind a password: sessions, rate limiting, an analytics dashboard (`/admin/traffic`), and CRUD for projects and posts (`/hub` 301-redirects here — the old name)
-- `/track` — the analytics pixel (one same-origin POST per public page load)
+- `/` — the public site: a static HTML/CSS/JS shell whose Projects and Writing sections are rendered by the Worker from D1
 - `/posts/<slug>` — post pages rendered by the Worker from D1 (Markdown bodies, images in R2); `*.html` URLs 301 to the clean form
+- `/admin` — a private admin hub behind a password: hashed session cookies, rate-limited login, an analytics dashboard (`/admin/traffic`), and CRUD for projects and posts (`/hub` 301-redirects here — the old name)
+- `/track` — the analytics pixel (one same-origin POST per home, post, and 404 page load)
+- `/contact` — contact form endpoint, sending via Cloudflare Email Sending
+- `/feed.xml` and `/sitemap.xml` — generated from published posts on each request
+- `/images/<key>` — post images uploaded through the admin panel, stored in R2
 - unknown paths — a styled 404 page (tracked, so it doubles as a "people are looking for X" signal)
 
 ## Deploy
 
-Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (the full suite: Worker helpers, router integration, generated-script parsing, and config checks — a failure blocks the deploy), deploys via `npm run deploy`, and then smoke-tests the live site ([`scripts/smoke.sh`](scripts/smoke.sh)) — a failure there flags the deploy in the workflow run. Nothing else to do.
+Pushing to `main` runs the GitHub Action (`.github/workflows/deploy.yml`), which installs dependencies, runs `npm test` (a failure blocks the deploy), deploys via `npm run deploy`, and then smoke-tests the live deployment ([`scripts/smoke.sh`](scripts/smoke.sh)) against the `workers.dev` URL — a smoke-test failure fails the workflow run (the deploy itself has already happened by then). The workflow can also be started manually with `workflow_dispatch`.
 
 ```sh
 git add -A && git commit -m "changes" && git push
 ```
 
-> **After every push: purge the cache.** The Cache Rule caches `/css/*`, `/js/*`, and `/og-image.png` at the edge for a month, so visitors would otherwise keep the previous CSS/JS until it expires. Once the deploy is green, go to **Caching → Purge Everything** in the Cloudflare dashboard. (The pre-push hook prints this reminder.)
+> **After every push: purge the cache.** CSS/JS are edge-cached by a Cache Rule in the Cloudflare dashboard (that rule lives outside this repo, not in `wrangler.jsonc`), so visitors would otherwise keep the previous CSS/JS until it expires. Once the deploy is green, go to **Caching → Purge Everything** in the Cloudflare dashboard. (The pre-push hook prints this reminder.)
 
-> **One-time prerequisite — password secrets.** The worker reads the admin panel password's salt/iterations/digest from bindings (`PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`) — see [Admin panel](#admin-panel) for how to generate and set them. Until the three secrets exist, the public site works fine, but new admin logins fail with a 503 (existing sessions are unaffected). Set them **before** pushing the first build that reads these bindings.
+> **Prerequisites — do these once, before the first deploy that needs them.** The production D1 database and R2 bucket already referenced by `wrangler.jsonc` must exist (deploying does not create them), and the admin password secrets below must be set. Until the three `PW_*` secrets exist, the public site works fine, but new admin logins fail with a 503 (existing sessions are unaffected).
 
 ## Run it locally
 
-Requires Node 22+ — `nvm use` in this folder picks up the version from `.nvmrc`.
+Use the Node version pinned in `.nvmrc` (currently 26.15.1; `package.json` requires `>=22.19.0`) — `nvm use` in this folder picks it up.
 
 ```sh
 cp wrangler.dev.example.jsonc wrangler.dev.jsonc   # local-only config (gitignored)
@@ -36,74 +39,94 @@ npm run dev       # start the Worker on http://localhost:8787
 
 Notes:
 
-- Everything works locally, including the admin panel — but against a **local D1 simulation**. The gitignored `wrangler.dev.jsonc` uses a fake database id and `remote: false`, so local dev never touches the production database.
-- The admin panel password for local dev lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. The example template ships with a local-only password (`local-dev-only-change-me`); to use a different one, regenerate the three `PW_*` values (one-liner below, substituting your local password) and paste them in.
-- The worker auto-creates the schema on first request (individual `IF NOT EXISTS` statements, never `db.batch()` — that path proved flaky in miniflare/workerd), so `db:init` is just a pre-warm; a fresh local database self-initialises on first request.
+- Everything works locally, including the admin panel — but against **local simulations only**. The gitignored `wrangler.dev.jsonc` uses a fake D1 database id and `remote: false` for both D1 and R2, so local dev never touches production data.
+- The local admin password lives in the gitignored `.dev.vars` file — a throwaway password, independent of the production one. The example template ships ready-made `PW_*` values for the local-only password `local-dev-only-change-me`; to use a different local password, regenerate the three values with the one-liner in [Admin panel](#admin-panel) and paste them in.
+- The Worker auto-creates the schema on the first database-backed request (individual `IF NOT EXISTS` statements, never `db.batch()`), so `db:init` is just a pre-warm; a fresh local database self-initialises on first use.
 - Wipe local data anytime with `rm -rf .wrangler/state/v3/d1` and re-run `npm run db:init`.
+
+## Bindings and secrets
+
+`wrangler.jsonc` declares the bindings (the same names, local-only values, in `wrangler.dev.jsonc`):
+
+| Binding | What it is |
+|---|---|
+| `ASSETS` | Static assets from `src/assets` |
+| `DB` | D1 database `personal-site-content` |
+| `IMAGES` | R2 bucket `personal-site-images` |
+| `EMAIL` | Cloudflare Email Sending (no destination restriction — the recipient comes from the `EMAIL_TO` secret) |
+
+Secrets are set with `npx wrangler secret put <name>` and are never committed:
+
+| Secret | Purpose |
+|---|---|
+| `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL` | Admin password (PBKDF2-SHA-512) |
+| `EMAIL_TO` | Contact-form recipient |
+
+Locally, the same names go in `.dev.vars` instead.
 
 ## Admin panel
 
-- Login: <https://skyjrat.com/admin/login> — issues a 30-day HttpOnly `Secure` `SameSite=Strict` session cookie; the raw token is never stored in D1 (only its SHA-256 hash), so a database dump alone can't be replayed as a cookie; brute-force rate limiting is per *trusted edge* IP in D1 (10 failed attempts per 15 minutes). Local dev sees the loopback address, so the limiter behaves identically there. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored.
-- The password is a PBKDF2-SHA-512 hash delivered as worker **secrets** — `PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`. It is never in code and never in git. (History note: the original salt/digest used to be constants in [`src/worker.js`](src/worker.js); this repository is public, so treat that first password as known and rotate it when you set the secrets.)
-- **What the admin panel shows** — a hub linking to Traffic, Projects, and Writing. The traffic dashboard shows daily views over 7/28/365-day ranges (pure CSS bars, no chart library, plus a visually-hidden data table for screen readers), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a 2-letter country code from the Cloudflare edge, and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. The `/track` endpoint only records real pages (`/` and `/posts/<slug>`) — anything else collapses to a single `/404` bucket — and sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) plus a global burst guard that samples ~1-in-10 once 2,000 views land in 10 minutes, so a loud bot can't burn the D1 write quota.
+- Login: <https://skyjrat.com/admin/login> — issues a 30-day `HttpOnly`, `Secure`, `SameSite=Strict` session cookie. Only the SHA-256 hash of the session token is stored in D1 (the raw token never is), so a database dump alone can't be replayed as a cookie. Brute-force rate limiting allows 10 failed attempts per trusted edge IP per 15-minute window; a successful login clears that IP's recorded failures. Only `CF-Connecting-IP` is trusted — client-controlled headers like `x-forwarded-for` are deliberately ignored (without a trusted IP, each request gets its own unguessable rate-limit bucket). Local dev sees the loopback address, so the limiter behaves the same there.
+- The password is a PBKDF2-SHA-512 digest delivered as worker secrets (`PW_SALT_B64URL`, `PW_ITERATIONS`, `PW_DIGEST_B64URL`) — never in code and never in git. (History note: an earlier version stored a password hash as a constant in this public repository, so treat any password that was ever committed as compromised and rotate it via the secrets.)
+- **What the admin panel shows** — a hub linking to Traffic, Projects, and Writing. The traffic dashboard shows daily views over 7/28/365-day ranges (pure CSS bars, plus a visually-hidden data table for screen readers when there are views to show), top pages, referrer buckets, and countries. Stored per page load: the path, the timestamp, a country code from the Cloudflare edge (`-` when the edge provides none), and a reduced referrer bucket (`github`, `search`, `hacker news`, `direct`, …). Never stored: visitor IPs, user agents, cookies, or raw referrer URLs. `/track` only records real pages (`/` and `/posts/<slug>`) — any other claimed path is recorded as a single `/404` bucket (a malformed request with no usable path falls back to `/`). It always answers 204, and sits behind an in-Worker per-IP flood valve (200 per 10 min per isolate) plus a global burst guard that samples ~1-in-10 once more than 2,000 views have been recorded in the previous 10 minutes, so a loud bot can't burn the D1 write quota.
 
 To change the password — takes effect immediately, no deploy needed:
 
 ```sh
-# 1. generate a fresh salt + digest for your new password. Substitute it, and
-#    choose iterations: 3000 on the Workers free plan (10 ms CPU budget),
-#    60000+ on a paid plan. Use the same number in the PBKDF2 call.
+# 1. Generate a fresh salt + digest for your new password. Substitute it,
+#    and pick an iteration count within 1000–600000 (the range the Worker
+#    accepts). The example uses 3000.
 node -e "const c=require('crypto');const s=c.randomBytes(16);const it=3000;console.log('PW_SALT_B64URL=' + s.toString('base64url'));console.log('PW_ITERATIONS=' + it);console.log('PW_DIGEST_B64URL=' + c.pbkdf2Sync(Buffer.from('NEW-PASSWORD'),s,it,32,'sha512').toString('base64url'))"
 
-# 2. update each secret — paste the matching value at the prompt
+# 2. Update each secret — paste the matching value at the prompt
 npx wrangler secret put PW_SALT_B64URL
 npx wrangler secret put PW_ITERATIONS
 npx wrangler secret put PW_DIGEST_B64URL
 ```
 
-Existing sessions stay valid until they expire; only new logins use the new password. (Sessions created before session tokens were hashed at rest are invalidated by that deploy — a one-time re-login.)
+Existing sessions stay valid until they expire; only new logins use the new password.
 
-- **Backup** — `npm run db:export` writes a timestamped SQL dump of the production D1 (schema + data) to `backups/` (gitignored). Run it before any risky schema change. The dump contains session-token hashes and failed-login IPs, so keep it private and never commit it.
+- **Backup** — `npm run db:export` writes a timestamped SQL dump of the production D1 (schema + data) to `backups/` (gitignored). Run it before any risky schema change. The dump contains session-token hashes and login/contact-attempt IPs, so keep it private and never commit it. It requires a Wrangler login with D1 read access (`wrangler whoami`).
 
 ## Edit the content
 
-Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered by the Worker on each request — there are no post files or hand-maintained lists to edit. Both are managed from the admin panel, which opens on a hub at `/admin` listing Traffic (`/admin/traffic`), Projects, and Writing: projects at `/admin/projects` (create/edit/delete, visibility and sort order; slugs are permanent once created) and posts at `/admin/posts` (create/edit/delete, draft/published toggle; a post's slug can be changed while it's a draft but locks once published). Post forms show a **live preview** box beside the editor that re-renders on every keystroke using the same shared Markdown renderer (`src/assets/js/markdown.js`) as the server — the Writing list also has a full-page Preview link for a final check behind the login. Seed data in `src/worker.js` (`SEED_PROJECTS` / `SEED_POSTS`) is what a fresh database starts with; the only thing to edit by hand is:
+Projects and posts are stored in D1 (`projects` and `posts` tables) and rendered by the Worker on each request — there are no post files or hand-maintained lists to edit. Both are managed from the admin panel, which opens on a hub at `/admin` listing Traffic (`/admin/traffic`), Projects, and Writing: projects at `/admin/projects` (create/edit/delete, visibility and sort order; slugs are permanent once created) and posts at `/admin/posts` (create/edit/delete, draft/published toggle; a post's slug can be changed while it's a draft but locks once published). Post forms show a **live preview** box beside the editor that re-renders on every keystroke using the same shared Markdown renderer ([`src/assets/js/markdown.js`](src/assets/js/markdown.js)) as the server, and the Writing list has a full-page Preview link for a final check behind the login. The editor autosaves to `localStorage` as you type and restores unsaved changes on return (with a Discard option). Seed data in `src/worker.js` (`SEED_PROJECTS` / `SEED_POSTS`) is what a fresh database starts with (inserted once, guarded by a marker table) — after that, the admin panel is the source of truth.
 
-- **Intro / links** — in [`src/assets/index.html`](src/assets/index.html): the hero, "Find me" section, and footer admin link. The project grid and Writing list are replaced by the Worker from D1 via the `<!--PROJECTS-->` / `<!--POSTS-->` placeholders.
-- **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); all colors are CSS custom properties at the top of the file, so switching the accent or palette is a one-line change per theme.
+The things edited by hand in this repo are:
 
-Post bodies are Markdown (headings, paragraphs, emphasis, code, lists, blockquotes, tables, links, images — rendered by the Worker's allowlist-only renderer, which escapes raw HTML). Posts have optional comma-separated **tags**, shown as chips on the post page, used as feed `<category>`s and JSON-LD `keywords`, and power a client-side filter above the Writing list. Post pages emit `BlogPosting` JSON-LD. The editor autosaves to `localStorage` as you type and restores unsaved changes on return (with a Discard option). `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
+- **Site copy and links** — in [`src/assets/index.html`](src/assets/index.html): hero, About, "Find me", contact form, and footer. The project grid and Writing list are replaced by the Worker from D1 via the `<!--PROJECTS-->` / `<!--POSTS-->` placeholders.
+- **Styling** — [`src/assets/css/styles.css`](src/assets/css/styles.css); every theme colour is a CSS custom property in the two theme blocks at the top of the file (plus `prefers-contrast` overrides), so a palette change is a variable change per theme. `forced-colors` mode uses the OS system colours instead.
+- **Behaviour** — [`src/assets/js/main.js`](src/assets/js/main.js) (theme toggle, reveal-on-scroll, contact form, tag filter) and the shared renderer in [`src/assets/js/markdown.js`](src/assets/js/markdown.js). Other static files: [`src/assets/404.html`](src/assets/404.html), [`src/assets/robots.txt`](src/assets/robots.txt), and `og-image.png`.
+
+Post bodies are Markdown rendered by an allowlist-only renderer that escapes raw HTML. Supported: headings (a `#` renders as `h2`, since the post title is the `h1`), paragraphs, bold/italic, inline code and fenced code blocks, links and images (http/https, root-relative, or fragment URLs only), lists, blockquotes, tables, and `---` rules. Posts have optional comma-separated **tags**, shown as chips on the home list and post page, used as feed `<category>`s and JSON-LD `keywords` (when present), and power a client-side filter above the Writing list. Post pages emit `BlogPosting` JSON-LD. `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
 
 ## Email
 
-- `admin@skyjrat.com` — forwards to the owner's personal inbox via Cloudflare Email Routing; a **catch-all** forwards anything else addressed to the domain to the same inbox, so nothing is silently lost.
-- The domain is also onboarded for **Cloudflare Email Sending** (the `cf-bounce.*` records), which the contact form uses to send notifications *as* `admin@skyjrat.com` via a `send_email` binding (`EMAIL` in `wrangler.jsonc`, no destination restriction — the recipient comes from a secret, so the personal inbox never lands in this public repo).
-- **Contact form setup (one-time):** 1) verify your personal inbox as a *destination address* in the dashboard (Email Service → Email Sending — on the free plan only verified destinations can receive); 2) set it as a secret: `npx wrangler secret put EMAIL_TO`. Until both are done, `POST /contact` returns 503 and the form shows an error. Messages are rate-limited to 3/hour per IP and carry a honeypot field; the submitter's address becomes the `reply-to`. Locally, `wrangler dev` simulates the binding (it logs the message instead of sending), so set `EMAIL_TO` in `.dev.vars` to exercise the form end to end.
-- Managed in the Cloudflare dashboard: **Compute → Email Service → Email Routing / Email Sending**. The destination address (personal inbox) is verified there; resending the verification link is on the same page.
-- All mail DNS is created and **locked** by Cloudflare (apex MX ×3, apex SPF, routing DKIM at `cf2024-1._domainkey`, sending records at `cf-bounce.*`, DMARC `p=reject` at `_dmarc`) — so nothing in this repo touches email, and the dashboard's spoofing warning is permanently answered.
+- **Inbound (dashboard-managed, not in this repo):** Email Routing forwards `admin@skyjrat.com` — and, via a catch-all, anything else addressed to the domain — to the owner's personal inbox. Mail DNS records are managed by Cloudflare in the dashboard; nothing in this repo defines them.
+- **Outbound (in this repo):** the contact form uses Cloudflare Email Sending via the `send_email` binding (`EMAIL` in `wrangler.jsonc`), sending *as* `admin@skyjrat.com` to the address in the `EMAIL_TO` secret. The submitter's name and address become the `reply-to`.
+- **Contact form setup (one-time):** 1) verify your personal inbox as a destination address in the Cloudflare dashboard (Email Service → Email Sending); 2) set it as a secret: `npx wrangler secret put EMAIL_TO`. Until both are done, `POST /contact` returns 503 and the form shows an error. Messages are rate-limited to 3 per hour per IP (attempts are recorded before sending, so failed sends count too) and carry a honeypot field that silently drops bot submissions. Locally, `wrangler dev` simulates the `send_email` binding (it logs the message instead of sending), so set `EMAIL_TO` in `.dev.vars` to exercise the form end to end.
 
 ## Images (R2)
 
-Post images are uploaded from the Writing editor (choose a file, add alt text, **Upload & insert** — it drops `![alt](/images/<key>)` into the body at the cursor). They are stored in an R2 bucket and served by the Worker at `/images/<key>` with immutable caching. JPEG, PNG, WebP and GIF, up to 5 MB; SVG is rejected (it can carry script). A post's first `/images/` image becomes its `og:image`. Deleting a post does not delete its images.
+Post images are uploaded from the Writing editor (choose a file, add alt text, **Upload & insert** — it drops `![alt](/images/<key>)` into the body at the cursor). They are stored in an R2 bucket and served by the Worker at `/images/<key>` with immutable caching for a year. JPEG, PNG, WebP and GIF, up to 5 MB; SVG is rejected (it can carry script). A post's first `/images/` image becomes its `og:image` (falling back to the site-wide `og-image.png`). Deleting a post does not delete its images.
 
-**One-time setup (owner):** the bucket must exist before `wrangler deploy`. From the project folder:
+**One-time setup (owner):** the bucket must exist before `wrangler deploy`:
 
 ```sh
 npx wrangler r2 bucket create personal-site-images
 npx wrangler r2 bucket list   # verify it appears
 ```
 
-(or Cloudflare dashboard → Storage & Databases → R2 → Create bucket, same name.) No public bucket access or API tokens are needed — the Worker is the only reader, via the `IMAGES` binding in `wrangler.jsonc`. Local dev uses on-disk simulated R2, so `wrangler dev` needs no bucket. R2's free tier covers a personal site comfortably.
+(or Cloudflare dashboard → Storage & Databases → R2 → Create bucket, same name.) No public bucket access or API tokens are needed — the Worker is the only reader, via the `IMAGES` binding in `wrangler.jsonc`. Local dev uses on-disk simulated R2, so `wrangler dev` needs no bucket.
 
 ## Checking before you push
 
-`npm run check` syntax-checks the Worker and shared renderer and runs the full test suite — including tests that parse every generated page's inline scripts (a template-literal escaping bug can kill a page's JS while the HTML looks fine) and validate `wrangler.jsonc`. CI runs the same tests and blocks the deploy on failure. A git pre-push hook runs `npm run check` automatically; enable it once per clone with `git config core.hooksPath .githooks`.
+`npm run check` syntax-checks the Worker and the shared renderer (`node --check`) and then runs the full test suite in [`test/worker.test.js`](test/worker.test.js) — including tests that parse the inline scripts of generated pages and validate `wrangler.jsonc`. CI runs `npm test` (and blocks the deploy on failure); the git pre-push hook runs the full `npm run check` automatically — enable it once per clone with `git config core.hooksPath .githooks`.
 
-## Notes
+## How it works
 
-- Dark mode follows the OS setting; the header toggle overrides it and persists in `localStorage`.
-- All requests pass through the Worker (`run_worker_first`) so it can attach security headers (CSP, `nosniff`, frame/permissions policy) to public responses as well as the admin panel. `/`, `/posts/*`, `/feed.xml`, and `/sitemap.xml` are rendered by the Worker from D1 (last good render is served stale if D1 fails; without a database they return 503). Other public requests are forwarded to the static-assets platform, which serves them with `max-age=0, must-revalidate`.
-- Unknown paths serve a styled `404.html` (assets `not_found_handling: "404-page"`).
-- Each public page (including 404s) fires one same-origin `POST /track` per load — fire-and-forget with `keepalive`. `robots.txt` keeps search engines away from `/admin` and `/track`.
-- The theme pre-paint script and `/track` pixel are injected by the Worker into every static HTML response (single source of truth in `src/worker.js`) — static pages only carry their external `<script src>` files.
-- Only system fonts and zero third-party network requests — including for analytics.
+- **Theme.** The theme is set before first paint from `localStorage`, falling back to the OS `prefers-color-scheme` setting, and is persisted when the header toggle is used. Public pages also follow OS theme changes until a manual choice is saved. The palettes are tuned for readability (AAA body text, AA secondary text, ≥3:1 component boundaries in both themes, no pure black/white), with `color-scheme` set so native form controls and scrollbars follow the theme, plus `prefers-contrast: more` and `forced-colors` support and `prefers-reduced-motion` handling.
+- **Security headers.** Every request passes through the Worker (`run_worker_first`) so it can attach the same headers to public and admin responses: a per-request nonce CSP (`script-src 'self' 'nonce-…'` — no `unsafe-inline`), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and a `Permissions-Policy` denying camera, geolocation, microphone, payment, and USB.
+- **Rendering and caching.** `/`, `/posts/*`, `/feed.xml`, and `/sitemap.xml` are rendered by the Worker from D1. If D1 fails on `/` or `/posts/<slug>` and the same Worker isolate previously rendered that page successfully, the last good render is served stale; otherwise the response is 503. `/feed.xml` and `/sitemap.xml` have no stale cache and return 503 on failure. Other public requests are forwarded to the static-assets binding; the Worker only rewrites GET HTML responses to inject the shared theme and `/track` snippets and stamp the CSP nonce. Unknown paths are served as the styled `404.html` asset (404 status preserved) with the same injection.
+- **Tracking.** The home, post, and 404 pages each fire one fire-and-forget, `keepalive` `POST /track` per load. Admin and login pages do not. `robots.txt` allows crawling of `/` but disallows `/admin`, `/hub`, and `/track`; admin and login pages also carry `noindex, nofollow` metadata.
+- **Single source of truth for page chrome.** The theme pre-paint script and `/track` pixel are injected by the Worker into static HTML responses (and built into Worker-generated pages) — static pages carry no executable inline scripts, only external `<script src>` files (plus JSON-LD data in `index.html`). System fonts only, and no third-party scripts, fonts, or analytics requests.

@@ -21,6 +21,7 @@
       "aria-label",
       current() === "dark" ? "Switch to light theme" : "Switch to dark theme"
     );
+    button.setAttribute("aria-pressed", String(current() === "dark"));
   }
 
   button.addEventListener("click", function () {

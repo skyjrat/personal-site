@@ -56,9 +56,9 @@ import { escapeHtml, isSafeUrl, renderMarkdown } from "./assets/js/markdown.js";
 // Local dev:  the gitignored .dev.vars file, same names, throwaway password.
 // See README → "Admin panel" for how to change the password.
 //
-// History note: the initial salt/digest used to live here as constants;
-// this repository is public, so treat the original password as known and
-// rotate it via the secrets.
+// History note: an earlier version stored a password hash as a constant
+// in this (public) repository. Treat any password that was ever committed
+// as compromised and rotate it via the secrets.
 
 const MAX_PASSWORD_LEN = 256; // bounds PBKDF2 CPU cost on the login endpoint
 const SESSION_TTL_SEC = 30 * 24 * 3600; // 30 days
@@ -765,6 +765,7 @@ const PAGE_SHELL = (title, body, nonce) => `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>${escapeHtml(title)}</title>
   <meta name="robots" content="noindex, nofollow" />
   <link rel="stylesheet" href="/css/styles.css" />
@@ -860,6 +861,7 @@ const THEME_TOGGLE_SCRIPT = (nonce) => `<script nonce="${nonce}">
         "aria-label",
         root.getAttribute("data-theme") === "dark" ? "Switch to light theme" : "Switch to dark theme"
       );
+      t.setAttribute("aria-pressed", String(root.getAttribute("data-theme") === "dark"));
     }
     t.addEventListener("click", function () {
       var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -1764,6 +1766,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>${escapeHtml(post.title)} — skyjrat</title>
   <meta name="description" content="${escapeHtml(desc)}" />
   <meta property="og:type" content="article" />
@@ -1779,7 +1782,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
   <meta name="twitter:card" content="summary" />
   <script type="application/ld+json">${ld}</script>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%235f2d54'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/css/styles.css" />
   ${THEME_SCRIPT(nonce)}
   <script src="/js/main.js" defer></script>

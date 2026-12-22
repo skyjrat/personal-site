@@ -4,38 +4,73 @@
    before first paint by an inline script in <head> (no flash).
    ===================================================================== */
 
+/* Palette notes (WCAG 2.2): body text is AAA (≥7:1) on both surfaces,
+   muted text is AA on every surface it sits on (incl. chips), and
+   --border-strong meets the 3:1 non-text threshold for component
+   boundaries (inputs, buttons, badges). --border is a decorative
+   hairline only. Semantic colours live here too — no hard-coded hex
+   outside these two blocks, so both themes stay in step. Light mode
+   is a warm sand/beige (no white surfaces at all); dark mode is a
+   lifted, softened charcoal rather than near-black. */
 :root {
-  --bg: #f7f6f2;
-  --bg-elev: #ffffff;
-  --bg-glass: rgba(247, 246, 242, 0.82);
-  --text: #201d19;
-  --text-muted: #6f6a61;
-  --border: #e6e3da;
-  --border-strong: #d3cfc4;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
+  color-scheme: light;
+  --bg: #e9dfca;
+  --bg-elev: #f4eddd;
+  --bg-glass: rgba(233, 223, 202, 0.92);
+  --text: #2b2318;
+  --text-muted: #504639;
+  --border: #d8c9ac;
+  --border-strong: #866f4f;
+  --accent: #5f2d54;
+  --accent-hover: #4a213f;
   --accent-contrast: #ffffff;
-  --chip: #efede6;
-  --shadow: 0 1px 2px rgba(32, 29, 25, 0.04), 0 8px 24px rgba(32, 29, 25, 0.05);
-  --shadow-lift: 0 2px 4px rgba(32, 29, 25, 0.05), 0 16px 40px rgba(32, 29, 25, 0.09);
+  --chip: #e2d5ba;
+  --error: #8f2718;
+  --error-border: #8f2718;
+  --success: #14532d;
+  --success-border: #14532d;
+  --shadow: 0 1px 2px rgba(43, 35, 24, 0.05), 0 8px 24px rgba(43, 35, 24, 0.06);
+  --shadow-lift: 0 2px 4px rgba(43, 35, 24, 0.06), 0 16px 40px rgba(43, 35, 24, 0.10);
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 html[data-theme="dark"] {
-  --bg: #0e1116;
-  --bg-elev: #151a22;
-  --bg-glass: rgba(14, 17, 22, 0.82);
-  --text: #e8ebf1;
-  --text-muted: #98a1ad;
-  --border: #232b36;
-  --border-strong: #333e4d;
-  --accent: #a5b4fc;
-  --accent-hover: #c7d2fe;
-  --accent-contrast: #0e1116;
-  --chip: #1d2530;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px rgba(0, 0, 0, 0.3);
-  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+  --bg: #171a20;
+  --bg-elev: #20242d;
+  --bg-glass: rgba(23, 26, 32, 0.92);
+  --text: #d9dee7;
+  --text-muted: #a8b0bd;
+  --border: #2d3543;
+  --border-strong: #6d7e97;
+  --accent: #d3a6d3;
+  --accent-hover: #e2c2e2;
+  --accent-contrast: #171a20;
+  --chip: #262d39;
+  --error: #f87171;
+  --error-border: #f87171;
+  --success: #6ee7a0;
+  --success-border: #6ee7a0;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.28), 0 16px 40px rgba(0, 0, 0, 0.36);
+}
+
+/* Users who ask for more contrast get stronger text and boundaries
+   than the default palette (which already meets WCAG AA/AAA). */
+@media (prefers-contrast: more) {
+  :root {
+    --text: #1d170e;
+    --text-muted: #40382a;
+    --border-strong: #6e5d41;
+    --accent: #4a213f;
+  }
+  html[data-theme="dark"] {
+    --text: #eef1f6;
+    --text-muted: #c9d1dd;
+    --border-strong: #8fa0b8;
+    --accent: #e2c2e2;
+  }
 }
 
 /* ------------------------------ base ------------------------------ */
@@ -212,9 +247,9 @@ html[data-theme="dark"] .icon-moon { display: none; }
 .hero h1 {
   margin: 0 0 0.4em;
   font-size: clamp(2.6rem, 7vw, 4.1rem);
-  font-weight: 800;
-  line-height: 1.05;
-  letter-spacing: -0.035em;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
@@ -324,7 +359,7 @@ html[data-theme="dark"] .icon-moon { display: none; }
   height: 100%;
   padding: 1.3rem 1.3rem 1.2rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
   transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
@@ -358,7 +393,7 @@ html[data-theme="dark"] .icon-moon { display: none; }
 .tag {
   padding: 0.18rem 0.55rem;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   background: var(--chip);
   border-radius: 999px;
@@ -417,7 +452,7 @@ html[data-theme="dark"] .icon-moon { display: none; }
 .post-date {
   grid-column: 1;
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
 }
 
@@ -503,11 +538,7 @@ html[data-theme="dark"] .icon-moon { display: none; }
 }
 
 .contact-status.error {
-  color: #b91c1c;
-}
-
-html[data-theme="dark"] .contact-status.error {
-  color: #f87171;
+  color: var(--error);
 }
 
 /* ---------------------------- footer ------------------------------ */
@@ -571,6 +602,7 @@ html.js.reveal-ready .reveal.in {
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  body { transition: none; }
   .hero .fade-up { animation: none; }
   html.js .reveal,
   html.js .reveal.in {
@@ -602,7 +634,7 @@ html.js.reveal-ready .reveal.in {
   max-width: 360px;
   padding: 2rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
 }
@@ -633,11 +665,7 @@ html.js.reveal-ready .reveal.in {
   min-height: 1.2em;
   margin: 0.8rem 0 0;
   font-size: 0.9rem;
-  color: #b91c1c; /* 6.5:1 on white — #ef4444 was only 3.8:1 */
-}
-
-html[data-theme="dark"] .auth-error {
-  color: #f87171;
+  color: var(--error);
 }
 
 .auth-back {
@@ -651,7 +679,7 @@ html[data-theme="dark"] .auth-error {
 
 .nav-badge {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   background: var(--chip);
   border-radius: 999px;
@@ -661,7 +689,7 @@ html[data-theme="dark"] .auth-error {
 .hero-h1 {
   margin: 0 0 0.3em;
   font-size: clamp(2.2rem, 6vw, 3.4rem);
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.035em;
   line-height: 1.1;
 }
@@ -685,7 +713,7 @@ html[data-theme="dark"] .auth-error {
 
 .stat-num {
   font-size: 1.55rem;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
@@ -697,7 +725,7 @@ html[data-theme="dark"] .auth-error {
 
 .stat-label {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -750,7 +778,7 @@ html[data-theme="dark"] .auth-error {
   height: 130px;
   padding: 0.75rem 0.75rem 0.5rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
 }
@@ -775,7 +803,7 @@ html[data-theme="dark"] .auth-error {
 .chart-legend {
   margin: 0.6rem 0 0;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -794,7 +822,7 @@ html[data-theme="dark"] .auth-error {
 
 .top-row .count {
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
 }
 
@@ -870,12 +898,13 @@ html[data-theme="dark"] .auth-error {
 
 .prose {
   font-size: 1.05rem;
+  line-height: 1.7;
 }
 
 .prose h1 {
   margin: 0 0 0.3em;
   font-size: clamp(2rem, 5vw, 2.7rem);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.03em;
   text-wrap: balance;
@@ -954,7 +983,7 @@ html[data-theme="dark"] .auth-error {
   margin: 0 0 1.5em;
   padding: 1rem 1.2rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   overflow-x: auto;
   line-height: 1.6;
@@ -1094,7 +1123,7 @@ html[data-theme="dark"] .auth-error {
   flex-wrap: wrap;
   padding: 1rem 1.1rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
 }
 
@@ -1183,15 +1212,10 @@ html[data-theme="dark"] .auth-error {
   max-width: 560px;
   margin: 0 0 0.4rem;
   padding: 0.8rem 1rem 0.8rem 1.6rem;
-  color: #b91c1c;
+  color: var(--error);
   background: var(--bg-elev);
-  border: 1px solid #fca5a5;
+  border: 1px solid var(--error-border);
   border-radius: 10px;
-}
-
-html[data-theme="dark"] .form-errors {
-  color: #f87171;
-  border-color: #7f1d1d;
 }
 
 .admin-form textarea.mono {
@@ -1201,7 +1225,7 @@ html[data-theme="dark"] .form-errors {
 
 .status-badge {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   padding: 0.2rem 0.55rem;
@@ -1214,13 +1238,8 @@ html[data-theme="dark"] .form-errors {
 }
 
 .status-published {
-  color: #15803d;
-  border-color: #86efac;
-}
-
-html[data-theme="dark"] .status-published {
-  color: #4ade80;
-  border-color: #166534;
+  color: var(--success);
+  border-color: var(--success-border);
 }
 
 /* admin hub + draft preview */
@@ -1246,14 +1265,14 @@ html[data-theme="dark"] .status-published {
 .hub-count {
   display: block;
   font-size: 1.55rem;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .hub-count-label {
   display: block;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 500;
@@ -1274,7 +1293,7 @@ html[data-theme="dark"] .status-published {
 .preview-box {
   padding: 1.2rem 1.4rem 1.4rem;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   position: sticky;
   top: 1rem;
@@ -1285,7 +1304,7 @@ html[data-theme="dark"] .status-published {
 .preview-head {
   margin: 0 0 0.8rem;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -1357,7 +1376,7 @@ html[data-theme="dark"] .status-published {
 }
 
 .tag-filter-btn.active {
-  color: #fff;
+  color: var(--accent-contrast);
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -1400,7 +1419,7 @@ html[data-theme="dark"] .status-published {
   font-family: var(--font-mono);
   font-size: 0.85rem;
   text-align: center;
-  color: var(--bg);
+  color: var(--accent-contrast);
   background: var(--accent);
 }
 
@@ -1408,4 +1427,59 @@ html[data-theme="dark"] .status-published {
   color: inherit;
   font-weight: 700;
   text-underline-offset: 3px;
+}
+
+/* Windows High Contrast / forced-colors: let the OS palette drive
+   fills and text, but keep boundaries, focus, and chart bars visible
+   in system colours instead of the theme's (now-overridden) ones. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+  .card,
+  .auth-card,
+  .chart,
+  .admin-row,
+  .preview-box,
+  .prose pre,
+  .form-errors,
+  .draft-restore-notice,
+  .btn-ghost,
+  .theme-toggle,
+  .tag-filter-btn,
+  .range-link,
+  .status-badge,
+  .tag,
+  .contact-form input,
+  .contact-form textarea,
+  .admin-form input,
+  .admin-form textarea,
+  .auth-card input,
+  .image-upload-row input {
+    border-color: CanvasText;
+  }
+  .btn-primary,
+  .range-link.active,
+  .tag-filter-btn.active {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .chart .bar,
+  .topbar span {
+    background: Highlight;
+    opacity: 1;
+  }
+  .preview-banner {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .section-title::before {
+    background: Highlight;
+  }
+  .post:hover .post-title,
+  .post-nav-link:hover .post-nav-title {
+    text-decoration: underline;
+  }
 }
