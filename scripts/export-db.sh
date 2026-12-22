@@ -4,7 +4,7 @@
 #
 #   npm run db:export
 #
-# The dump contains session-token hashes and failed-login IPs, so keep
+# The dump contains session-token hashes and login/contact-attempt IPs, so keep
 # it private — never commit or share it. Requires a wrangler login
 # (wrangler whoami) with D1 read access. Deliberately manual: analytics
 # loss is tolerable, and an automated backup would just hoard dumps.

@@ -218,7 +218,7 @@ a {
   width: 44px;
   height: 44px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elev);
   color: var(--text);
   cursor: pointer;
@@ -475,10 +475,18 @@ html[data-theme="dark"] .icon-moon { display: none; }
   color: var(--text-muted);
 }
 
+/* Tags belong in the wide column, under the excerpt — without this
+   they auto-place into the 96px date column. */
+.post .post-tags {
+  grid-column: 2;
+  margin-top: 0.4rem;
+}
+
 @media (max-width: 560px) {
   .post { grid-template-columns: 1fr; }
   .post-date,
-  .post-excerpt { grid-column: 1; }
+  .post-excerpt,
+  .post .post-tags { grid-column: 1; }
 }
 
 /* contact */
@@ -1057,7 +1065,7 @@ html.js.reveal-ready .reveal.in {
   }
 }
 
-/* post navigation (prev/next, rendered by main.js from posts.js) */
+/* post navigation (prev/next, rendered by the Worker in renderPostNav) */
 
 .post-nav {
   display: flex;
@@ -1199,6 +1207,7 @@ html.js.reveal-ready .reveal.in {
 }
 
 .admin-form input[type="text"],
+.admin-form input[type="date"],
 .admin-form textarea {
   width: 100%;
   padding: 0.65rem 0.8rem;
@@ -1323,8 +1332,9 @@ html.js.reveal-ready .reveal.in {
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   position: sticky;
-  top: 1rem;
-  max-height: calc(100vh - 2rem);
+  /* Clear the 56px sticky header (matches section scroll-margin-top). */
+  top: 72px;
+  max-height: calc(100vh - 72px - 1rem);
   overflow: auto;
 }
 
@@ -1359,7 +1369,12 @@ html.js.reveal-ready .reveal.in {
 }
 
 .image-upload input[type="file"] {
+  padding: 0.55rem 0.8rem;
   font-size: 0.9rem;
+  color: var(--text);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
 }
 
 .image-upload-row input[type="text"] {

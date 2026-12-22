@@ -1112,19 +1112,19 @@ function projectsListPage(rows, nonce) {
 
 function projectFormPage({ mode, fields, errors }, nonce) {
   const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
-  const input = (name, value, attrs = "") => `<input type="text" name="${name}" value="${escapeHtml(value ?? "")}" ${attrs} />`;
-  const f = (label, control, hint) => `<div class="field"><label>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
+  const input = (name, value, attrs = "") => `<input type="text" id="project-${name}" name="${name}" value="${escapeHtml(value ?? "")}" ${attrs} />`;
+  const f = (label, control, hint, controlId) => `<div class="field"><label${controlId ? ` for="${controlId}"` : ""}>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
   return adminShell(
     `skyjrat — ${mode === "new" ? "new project" : "edit project"}`,
     `<h1 class="section-title">${mode === "new" ? "New project" : "Edit project"}</h1>
     ${errHtml}
     <form class="admin-form" method="post" action="${mode === "new" ? "/admin/projects" : "/admin/projects/" + encodeURIComponent(fields.slug)}">
-      ${f("Title", input("title", fields.title, "required"))}
-      ${f("Slug", mode === "new" ? input("slug", fields.slug) : `<input type="text" value="${escapeHtml(fields.slug)}" disabled />`, mode === "new" ? "Lowercase, hyphens or underscores. Leave blank to derive it from the title." : "Slugs are permanent once created.")}
-      ${f("Blurb", `<textarea name="blurb" rows="4" required>${escapeHtml(fields.blurb ?? "")}</textarea>`)}
-      ${f("Tags", input("tags", fields.tags), "Comma-separated, e.g. Cloudflare Workers, D1")}
-      ${f("URL", input("url", fields.url, "required"), "Full http:// or https:// address")}
-      ${f("Sort order", input("sort_order", fields.sort_order ?? "0"), "Lower sorts first")}
+      ${f("Title", input("title", fields.title, "required"), "", "project-title")}
+      ${f("Slug", mode === "new" ? input("slug", fields.slug) : `<input type="text" id="project-slug" value="${escapeHtml(fields.slug)}" disabled />`, mode === "new" ? "Lowercase, hyphens or underscores. Leave blank to derive it from the title." : "Slugs are permanent once created.", "project-slug")}
+      ${f("Blurb", `<textarea name="blurb" id="project-blurb" rows="4" required>${escapeHtml(fields.blurb ?? "")}</textarea>`, "", "project-blurb")}
+      ${f("Tags", input("tags", fields.tags), "Comma-separated, e.g. Cloudflare Workers, D1", "project-tags")}
+      ${f("URL", input("url", fields.url, "required"), "Full http:// or https:// address", "project-url")}
+      ${f("Sort order", input("sort_order", fields.sort_order ?? "0"), "Lower sorts first", "project-sort_order")}
       <label class="check-row"><input type="checkbox" name="visible" ${fields.visible ? "checked" : ""} /> Visible on the public site</label>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit">${mode === "new" ? "Create project" : "Save changes"}</button>
@@ -1260,7 +1260,12 @@ async function handleImage(req, env) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   }
-  const key = decodeURIComponent(new URL(req.url).pathname.slice("/images/".length));
+  let key;
+  try {
+    key = decodeURIComponent(new URL(req.url).pathname.slice("/images/".length));
+  } catch {
+    return new Response("Not found", { status: 404 }); // malformed %-escapes
+  }
   if (!IMAGE_KEY_RE.test(key)) return new Response("Not found", { status: 404 });
   if (!env.IMAGES) return new Response("temporarily unavailable", { status: 503 });
   const object = await env.IMAGES.get(key);
@@ -1362,7 +1367,7 @@ function postsListPage(rows, nonce) {
 
 function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
   const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
-  const f = (label, control, hint) => `<div class="field"><label>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
+  const f = (label, control, hint, controlId) => `<div class="field"><label${controlId ? ` for="${controlId}"` : ""}>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
   return adminShell(
     `skyjrat — ${mode === "new" ? "new post" : "edit post"}`,
     `<h1 class="section-title">${mode === "new" ? "New post" : "Edit post"}</h1>
@@ -1370,17 +1375,17 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
     <p class="draft-restore-notice" id="draft-restore" hidden>Restored unsaved changes from <span id="draft-restore-time"></span>. <button type="button" id="draft-discard">Discard</button></p>
     <div class="editor-layout">
     <form class="admin-form" id="post-form" data-draft-key="${mode === "new" ? "skyjrat:draft:new" : "skyjrat:draft:" + encodeURIComponent(fields.slug)}" method="post" action="${mode === "new" ? "/admin/posts" : "/admin/posts/" + encodeURIComponent(fields.slug)}">
-      ${f("Title", `<input type="text" id="post-title" name="title" value="${escapeHtml(fields.title ?? "")}" required />`)}
-      ${f("Slug", slugLocked ? `<input type="text" value="${escapeHtml(fields.slug)}" disabled />` : `<input type="text" id="post-slug" name="slug" value="${escapeHtml(fields.slug ?? "")}" />`, slugLocked ? "Published slugs are permanent — this URL never changes." : "Leave blank to derive it from the title. Changeable while this post is a draft.")}
-      ${f("Date", `<input type="date" id="post-date" name="date" value="${escapeHtml(fields.date ?? "")}" required />`)}
-      ${f("Excerpt", `<textarea name="excerpt" id="post-excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.")}
-      ${f("Tags", `<input type="text" id="post-tags" name="tags" value="${escapeHtml(fields.tags ?? "")}" />`, "Comma-separated, e.g. meta, cloudflare. Used for the Writing filter and search-engine keywords.")}
-      ${f("Body (Markdown)", `<textarea name="body" id="post-body" rows="16" class="mono" required>${escapeHtml(fields.body ?? "")}</textarea>`, "Markdown: # headings, **bold**, `code`, fenced code blocks, lists, blockquotes, tables, links. Raw HTML is escaped, not rendered.")}
+      ${f("Title", `<input type="text" id="post-title" name="title" value="${escapeHtml(fields.title ?? "")}" required />`, "", "post-title")}
+      ${f("Slug", slugLocked ? `<input type="text" id="post-slug" value="${escapeHtml(fields.slug)}" disabled />` : `<input type="text" id="post-slug" name="slug" value="${escapeHtml(fields.slug ?? "")}" />`, slugLocked ? "Published slugs are permanent — this URL never changes." : "Leave blank to derive it from the title. Changeable while this post is a draft.", "post-slug")}
+      ${f("Date", `<input type="date" id="post-date" name="date" value="${escapeHtml(fields.date ?? "")}" required />`, "", "post-date")}
+      ${f("Excerpt", `<textarea name="excerpt" id="post-excerpt" rows="2">${escapeHtml(fields.excerpt ?? "")}</textarea>`, "Shown in the Writing list and the RSS feed. Leave blank to fall back to the title.", "post-excerpt")}
+      ${f("Tags", `<input type="text" id="post-tags" name="tags" value="${escapeHtml(fields.tags ?? "")}" />`, "Comma-separated, e.g. meta, cloudflare. Used for the Writing filter and search-engine keywords.", "post-tags")}
+      ${f("Body (Markdown)", `<textarea name="body" id="post-body" rows="16" class="mono" required>${escapeHtml(fields.body ?? "")}</textarea>`, "Markdown: # headings, **bold**, `code`, fenced code blocks, lists, blockquotes, tables, links. Raw HTML is escaped, not rendered.", "post-body")}
       <div class="field image-upload">
-        <label>Insert image</label>
+        <label for="image-file">Insert image</label>
         <div class="image-upload-row">
           <input type="file" id="image-file" accept="image/jpeg,image/png,image/webp,image/gif" />
-          <input type="text" id="image-alt" placeholder="Alt text (describe the image)" />
+          <input type="text" id="image-alt" aria-label="Alt text (describe the image)" placeholder="Alt text (describe the image)" />
           <button class="btn btn-ghost" type="button" id="image-upload-btn">Upload &amp; insert</button>
         </div>
         <p class="field-hint">JPEG, PNG, WebP or GIF, up to 5 MB. Uploaded images are stored in R2 and inserted into the body above at the cursor.</p>
@@ -1416,7 +1421,8 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
         if (!m) return iso || "";
         var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var month = Number(m[2]);
-        return month >= 1 && month <= 12 ? months[month - 1] + " " + m[1] : iso;
+        var day = Number(m[3]);
+        return month >= 1 && month <= 12 && day >= 1 && day <= 31 ? day + " " + months[month - 1] + " " + m[1] : iso;
       }
       function renderLivePreview() {
         var words = bodyEl.value.replace(/\`\`\`[\\s\\S]*?(\`\`\`|$)/g, " ").split(/\\s+/).filter(Boolean).length;
@@ -1450,8 +1456,8 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
           })
           .then(function (url) {
             var snippet = "![" + (altEl.value.trim() || file.name.replace(/\.[^.]+$/, "")) + "](" + url + ")";
-            var start = bodyEl.selectionStart || bodyEl.value.length;
-            var end = bodyEl.selectionEnd || bodyEl.value.length;
+            var start = bodyEl.selectionStart ?? bodyEl.value.length;
+            var end = bodyEl.selectionEnd ?? bodyEl.value.length;
             bodyEl.value = bodyEl.value.slice(0, start) + "\\n" + snippet + "\\n" + bodyEl.value.slice(end);
             bodyEl.focus();
             bodyEl.setSelectionRange(start + snippet.length + 2, start + snippet.length + 2);
@@ -1545,7 +1551,11 @@ async function readPostForm(req) {
 // Works for saved posts (GET .../preview) and for unsaved form input
 // (POST with action=preview), without writing anything to D1.
 function previewPostPage(post, nonce, note, backHref, backLabel) {
-  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body));
+  // Strip the analytics pixel: postPage() includes it for public pages,
+  // but a preview is an admin view — recording it would pollute the
+  // /404 bucket (normalizeTrackPath collapses /admin/... to /404).
+  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body))
+    .replace(TRACK_SCRIPT(nonce), "");
   const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
   const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)} <a class="preview-back" href="${escapeHtml(backHref)}">${escapeHtml(backLabel)}</a></div>`);
   return new Response(injectNonce(withBanner, nonce), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -1708,7 +1718,11 @@ function renderTagFilter(rows) {
 }
 
 async function handleHome(req, env, nonce) {
-  if (req.method === "HEAD") return new Response(null, { status: 200 });
+  if (req.method === "HEAD") {
+    if (!env.ASSETS) return new Response(null, { status: 500 });
+    if (!env.DB) return new Response(null, { status: 503 });
+    return new Response(null, { status: 200 });
+  }
   if (req.method !== "GET") {
     return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   }
@@ -1855,7 +1869,20 @@ async function handlePost(req, env, nonce) {
     to.search = new URL(req.url).search;
     return new Response(null, { status: 301, headers: { location: to.toString() } });
   }
-  if (req.method === "HEAD") return new Response(null, { status: 200 });
+  if (req.method === "HEAD") {
+    // HEAD must mirror GET's status, so check the post actually exists
+    // instead of answering 200 for every well-formed slug.
+    if (!env.DB) return new Response(null, { status: 503 });
+    try {
+      await ensureSchema(env.DB);
+      await ensureSeed(env.DB);
+      const post = await env.DB.prepare("SELECT slug, title, excerpt, date, body, tags FROM posts WHERE slug = ? AND status = 'published'").bind(slug).first();
+      return new Response(null, { status: post ? 200 : 404 });
+    } catch (err) {
+      console.error(`post HEAD failed for ${slug}:`, err);
+      return new Response(null, { status: postCache.has(slug) ? 200 : 503 });
+    }
+  }
   if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
   try {
     await ensureSchema(env.DB);
@@ -1990,7 +2017,7 @@ async function handleLogin(req, env) {
 
 // The admin hub: a landing page listing the private sections, so the
 // dashboard no longer lands on traffic by default. Counts come from
-// three cheap COUNT queries on the same database.
+// four cheap COUNT queries on the same database.
 async function adminHub(env, nonce) {
   const [viewsRes, projectsRes, publishedRes, draftRes] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM pageviews").first(),

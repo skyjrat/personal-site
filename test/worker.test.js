@@ -989,7 +989,7 @@ test("projects CRUD: create, list, edit (slug immutable), duplicate rejected, de
   assert.equal(editPage.status, 200);
   const editHtml = await editPage.text();
   assert.match(editHtml, /value="Second Site"/);
-  assert.match(editHtml, /<input type="text" value="second-site" disabled \/>/);
+  assert.match(editHtml, /<input type="text" id="project-slug" value="second-site" disabled \/>/);
 
   const updated = await call(env, "/admin/projects/second-site", postForm({
     title: "Second Site Renamed", slug: "ignored-new-slug", blurb: "Updated blurb.", tags: "", url: "https://example.org", sort_order: "5",
@@ -1085,7 +1085,7 @@ test("posts CRUD: draft stays hidden, publish goes live, published slug locks, d
 
   // Edit page for a published post shows a disabled slug input.
   const editHtml = await (await call(env, "/admin/posts/renamed-draft/edit", { headers: { cookie } })).text();
-  assert.match(editHtml, /<input type="text" value="renamed-draft" disabled \/>/);
+  assert.match(editHtml, /<input type="text" id="post-slug" value="renamed-draft" disabled \/>/);
 
   const deleted = await call(env, "/admin/posts/renamed-draft/delete", postForm({}, cookie));
   assert.equal(deleted.status, 303);
@@ -1144,6 +1144,7 @@ test("draft preview renders behind the session gate and stays hidden publicly", 
   assert.match(body, /<h3>Head<\/h3>/);
   assert.match(body, /<strong>bold<\/strong>/);
   assert.match(body, /noindex, nofollow/);
+  assert.doesNotMatch(body, /id="track-pixel"/); // previews must not pollute /404 analytics
   assert.equal((await call(env, "/posts/preview-draft")).status, 404);
   assert.equal((await call(env, "/admin/posts/nope/preview", { headers: { cookie } })).status, 404);
 });
@@ -1226,7 +1227,7 @@ test("admin chrome labels match their destinations", async () => {
   assert.match(posts, /← admin hub/);
   assert.match(posts, />\/posts\/hello</); // post slugs ARE public URLs
 
-  // Live preview formats the date like the published page ("Dec 2026").
+  // Live preview formats the date like the published page (day month year).
   const form = await (await call(env, "/admin/posts/new", { headers: { cookie } })).text();
   assert.match(form, /function formatPreviewDate/);
   assert.match(form, /\["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"\]/);
@@ -1396,6 +1397,7 @@ test("HEAD returns headers only and write methods are rejected on public pages",
   const postHead = await call(env, "/posts/hello", { method: "HEAD" });
   assert.equal(postHead.status, 200);
   assert.equal(await postHead.text(), "");
+  assert.equal((await call(env, "/posts/missing", { method: "HEAD" })).status, 404);
   assert.equal((await call(env, "/posts/hello", { method: "POST" })).status, 405);
   assert.equal((await call(env, "/posts/not a slug")).status, 404);
   assert.equal((await call(env, "/track", { method: "GET" })).status, 405);
