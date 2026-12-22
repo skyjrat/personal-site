@@ -921,14 +921,18 @@ function adminPage(s, nonce) {
         .join("")
     : `<p class="muted">Nothing yet.</p>`;
 
-  const chips = (rows, label) =>
+  // Empty-state wording differs: referrer buckets are always recorded
+  // (defaulting to "direct"), so an empty referrer list means no views
+  // at all — but views can exist with no country data (e.g. local dev,
+  // where the edge never sets CF-IPCountry), so say so plainly.
+  const chips = (rows, label, emptyText) =>
     rows.length
       ? `<div class="tags">` +
         rows
           .map((r) => `<span class="tag">${escapeHtml(label === "referrer" ? r.referrer : r.country)} · ${r.n}</span>`)
           .join("") +
         `</div>`
-      : `<p class="muted">Nothing recorded yet.</p>`;
+      : `<p class="muted">${emptyText}</p>`;
 
   const rangeLink = (r, label) =>
     `<a class="range-link${r === s.rangeDays ? " active" : ""}" href="/admin/traffic?range=${r}">${label}</a>`;
@@ -941,7 +945,7 @@ function adminPage(s, nonce) {
   <section class="section">
     <div class="container">
       <h1 class="hero-h1">Traffic<span class="accent-dot">.</span></h1>
-      <p class="muted">A private view of the public site. Each page load sends one same-origin request — the path, the day, a country code, and a coarse referrer bucket. No cookies, no visitor IPs, no third parties.</p>
+      <p class="muted">A private view of the public site. Each page load sends one same-origin request — the path, a timestamp, a country code, and a coarse referrer bucket. No cookies, no visitor IPs, no third parties.</p>
     </div>
   </section>
 
@@ -972,9 +976,9 @@ function adminPage(s, nonce) {
     <div class="container">
       <h2 class="section-title">Where it comes from <span class="muted">· ${escapeHtml(rangeLabel)}</span></h2>
       <h3 class="mini-head">Referrers</h3>
-      ${chips(s.referrers, "referrer")}
+      ${chips(s.referrers, "referrer", "Nothing recorded yet.")}
       <h3 class="mini-head">Countries</h3>
-      ${chips(s.countries, "country")}
+      ${chips(s.countries, "country", "No country data yet.")}
     </div>
   </section>
 

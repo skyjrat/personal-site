@@ -383,7 +383,10 @@ html[data-theme="dark"] .icon-moon { display: none; }
   color: var(--text-muted);
 }
 
-.card .tags {
+/* Standalone (not just inside .card): the traffic dashboard's
+   referrer/country chips use .tags outside any card too. margin-top:
+   auto only takes effect in the card's flex column; elsewhere it's 0. */
+.tags {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
@@ -713,6 +716,14 @@ html.js.reveal-ready .reveal.in {
   margin: 0 0 1.5rem;
 }
 
+/* The "· 28 days" suffix inside a flex .section-title is a flex item,
+   not a block: the margin above would centre its margin box and lift
+   the text above the heading. Keep heading suffixes on the baseline. */
+.section-title .muted {
+  max-width: none;
+  margin: 0;
+}
+
 /* --------------------------- admin dashboard --------------------------- */
 
 .stat-grid {
@@ -767,7 +778,7 @@ html.js.reveal-ready .reveal.in {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 999px;
   color: var(--text-muted);
   transition: border-color 0.15s ease, color 0.15s ease;
@@ -825,7 +836,9 @@ html.js.reveal-ready .reveal.in {
   display: grid;
   grid-template-columns: 96px 1fr;
   gap: 0 1.25rem;
-  align-items: center;
+  /* Top-align: the count sits on the path line, not centred against
+     the path + bar block below it. */
+  align-items: start;
   padding: 0.9rem 0;
   border-top: 1px solid var(--border);
 }
