@@ -751,8 +751,9 @@ function formatPostDate(iso) {
   if (!m) return iso || "";
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const month = Number(m[2]);
-  if (month < 1 || month > 12) return iso;
-  return `${months[month - 1]} ${m[1]}`;
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return iso;
+  return `${day} ${months[month - 1]} ${m[1]}`;
 }
 
 // ---------------------------------------------------------------------------

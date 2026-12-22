@@ -837,7 +837,7 @@ test("isSafeUrl, readingMinutes and formatPostDate", () => {
   assert.equal(isSafeUrl("//evil.example"), false);
   assert.equal(readingMinutes("one two three"), 1);
   assert.equal(readingMinutes(Array(401).fill("word").join(" ")), 3);
-  assert.equal(formatPostDate("2026-12-01"), "Dec 2026");
+  assert.equal(formatPostDate("2026-12-01"), "1 Dec 2026");
   assert.equal(formatPostDate("not-a-date"), "not-a-date");
 });
 
@@ -853,7 +853,7 @@ test("GET / renders seeded projects and writing list from D1", async () => {
   assert.match(body, /<article class="card reveal"><h3>This site<\/h3>/);
   assert.match(body, /<a class="card-link" href="https:\/\/github\.com\/skyjrat\/personal-site">View project /);
   assert.match(body, /<a class="post reveal" href="\/posts\/hello">/);
-  assert.match(body, /Dec 2026 · 2 min/);
+  assert.match(body, /1 Dec 2026 · 2 min/);
   assert.match(body, /id="theme-init"/);
   assert.match(body, /id="track-pixel"/);
 });
@@ -864,7 +864,7 @@ test("GET /posts/hello renders the seeded post with meta and body", async () => 
   assert.equal(res.status, 200);
   const body = await res.text();
   assert.match(body, /<h1>Hello, and why this site is built by hand<\/h1>/);
-  assert.match(body, /<time datetime="2026-12-01">Dec 2026<\/time> · 2 min read/);
+  assert.match(body, /<time datetime="2026-12-01">1 Dec 2026<\/time> · 2 min read/);
   assert.match(body, /<pre><code class="language-js">fetch\(&quot;\/track&quot;,/);
   assert.match(body, /<code>github<\/code>/);
   assert.match(body, /<meta property="og:url" content="https:\/\/skyjrat\.com\/posts\/hello" \/>/);
@@ -1523,7 +1523,8 @@ test("readingMinutes and formatPostDate edge cases", () => {
   assert.equal(readingMinutes(""), 1);
   assert.equal(readingMinutes("word"), 1);
   assert.equal(formatPostDate("2026-13-01"), "2026-13-01");
-  assert.equal(formatPostDate("2026-02-29"), "Feb 2026"); // month-only validation here; real-date checks live in validatePost
+  assert.equal(formatPostDate("2026-02-29"), "29 Feb 2026"); // range-only validation here; real-date checks live in validatePost
+  assert.equal(formatPostDate("2026-12-00"), "2026-12-00");
   assert.equal(formatPostDate(""), "");
 });
 
