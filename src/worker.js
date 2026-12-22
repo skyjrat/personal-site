@@ -1827,8 +1827,10 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   <footer class="site-footer">
     <div class="container footer-inner">
       <p>© <span id="year"></span> skyjrat. Built by hand with plain HTML, CSS &amp; JS.</p>
-      <a href="/admin">admin</a>
-      <a href="/#writing">All writing →</a>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/admin">admin</a>
+        <a href="/#writing">All writing →</a>
+      </nav>
     </div>
   </footer>
   ${TRACK_SCRIPT(nonce)}
