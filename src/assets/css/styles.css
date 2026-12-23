@@ -109,6 +109,14 @@ body {
   outline-offset: 3px;
 }
 
+/* Safety net for any stray wide content: clip at the root only.
+   `overflow-x: clip` (unlike `hidden`) does not create a scroll
+   container, so the sticky header keeps working. The specific
+   causes are fixed at their source below — this is belt-and-braces. */
+html {
+  overflow-x: clip;
+}
+
 .container {
   max-width: 900px;
   margin: 0 auto;
@@ -234,8 +242,25 @@ html[data-theme="light"] .icon-sun { display: none; }
 html[data-theme="dark"] .icon-moon { display: none; }
 
 @media (max-width: 560px) {
+  /* Let the header wrap instead of forcing horizontal scroll: the
+     admin nav (badge + 4 links + toggle + logout) and, at very
+     narrow widths, the public nav, are wider than the viewport.
+     The sticky header simply grows taller; section scroll-margin
+     is bumped to match. */
+  .nav {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+  .nav-right { flex-wrap: wrap; row-gap: 0.25rem; }
+  .nav-badge { display: none; }
+  section[id] { scroll-margin-top: 132px; }
   .nav-links { gap: 0.7rem; }
   .nav-links a { font-size: 0.8rem; }
+  .nav-links-a { font-size: 0.8rem; padding: 0.55rem 0.15rem; }
 }
 
 /* ------------------------------ hero ------------------------------ */
@@ -348,7 +373,9 @@ html[data-theme="dark"] .icon-moon { display: none; }
 
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  /* min(235px, 100%) keeps the track from forcing overflow on
+     viewports narrower than the minimum + container padding. */
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
   gap: 1.1rem;
 }
 
@@ -539,6 +566,19 @@ html[data-theme="dark"] .icon-moon { display: none; }
 
 .contact-form textarea {
   margin-bottom: 0.4rem;
+}
+
+/* Honeypot: `.contact-form input { width: 100% }` above has higher
+   specificity than `.visually-hidden`'s `width: 1px`, and as an
+   absolutely-positioned element with no positioned ancestor its
+   containing block is the viewport — so it stretched to the full
+   viewport width and forced horizontal scrolling on every load of
+   the home page. This more specific rule keeps it 1px. */
+.contact-form input.visually-hidden {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
 }
 
 .contact-status {
@@ -735,7 +775,7 @@ html.js.reveal-ready .reveal.in {
 /* --------------------------- admin dashboard --------------------------- */
 
 .stat-grid {
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   margin-bottom: 1.4rem;
 }
 
@@ -1175,10 +1215,25 @@ html.js.reveal-ready .reveal.in {
   color: var(--text-muted);
 }
 
+/* Project URLs are single unbreakable strings; let them wrap
+   instead of forcing the row wider than the viewport. */
+.admin-row-main > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .admin-row-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
   align-items: center;
+}
+
+/* As with the editor, a row's flex children won't shrink below
+   their min-content size, so the Edit/Delete/Preview button group
+   forced the row (and the page) wider on very narrow viewports. */
+.admin-row > * {
+  min-width: 0;
 }
 
 /* Uniform action buttons so Edit/Delete (and Preview) line up
@@ -1210,6 +1265,7 @@ html.js.reveal-ready .reveal.in {
 .admin-form input[type="date"],
 .admin-form textarea {
   width: 100%;
+  min-width: 0;
   padding: 0.65rem 0.8rem;
   font-family: inherit;
   font-size: 1rem;
@@ -1320,6 +1376,16 @@ html.js.reveal-ready .reveal.in {
   grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
   gap: 2rem;
   align-items: start;
+}
+
+/* Grid/flex items won't shrink below their content's min-content
+   size by default — a text input's default size=20 keeps the editor
+   form ~300px wide and overflowing on narrow viewports. */
+.editor-layout > *,
+.admin-form .field,
+.admin-form .field > *,
+.image-upload-row > * {
+  min-width: 0;
 }
 
 .editor-layout .admin-form {
