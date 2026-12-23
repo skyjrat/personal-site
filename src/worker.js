@@ -396,24 +396,34 @@ function withSecurityHeaders(res, nonce) {
 // Contact form — POST /contact
 // ---------------------------------------------------------------------------
 
-// Validate a contact submission. Returns trimmed values or a generic
-// error. CR/LF are rejected in name/email (header-injection guard) and
-// lengths are bounded before the values reach an email subject/body.
+// Validate a contact submission. Returns trimmed values, or a per-field
+// `errors` map (name/email/message) so the form can show each problem
+// under its own input. CR/LF are rejected in name/email (header-injection
+// guard) and lengths are bounded before the values reach an email
+// subject/body.
 function validateContact(body) {
-  const bad = (error) => ({ ok: false, error });
-  if (!body || typeof body !== "object") return bad("invalid request");
+  if (!body || typeof body !== "object") return { ok: false, errors: {}, error: "invalid request" };
   const { name, email, message } = body;
-  if (typeof name !== "string" || typeof email !== "string" || typeof message !== "string") {
-    return bad("name, email and message are required");
+  const cleanName = typeof name === "string" ? name.trim() : "";
+  const cleanEmail = typeof email === "string" ? email.trim() : "";
+  const cleanMessage = typeof message === "string" ? message.trim() : "";
+  const errors = {};
+  if (typeof name !== "string" || !cleanName || cleanName.length > 80 || /[\r\n]/.test(cleanName)) {
+    errors.name = "please enter your name";
   }
-  const cleanName = name.trim();
-  const cleanEmail = email.trim();
-  const cleanMessage = message.trim();
-  if (!cleanName || cleanName.length > 80 || /[\r\n]/.test(cleanName)) return bad("please enter your name");
-  if (!cleanEmail || cleanEmail.length > 254 || /[\r\n]/.test(cleanEmail) || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(cleanEmail)) {
-    return bad("please enter a valid email address");
+  if (
+    typeof email !== "string" ||
+    !cleanEmail ||
+    cleanEmail.length > 254 ||
+    /[\r\n]/.test(cleanEmail) ||
+    !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(cleanEmail)
+  ) {
+    errors.email = "please enter a valid email address";
   }
-  if (!cleanMessage || cleanMessage.length > 4000) return bad("please enter a message (up to 4000 characters)");
+  if (typeof message !== "string" || !cleanMessage || cleanMessage.length > 4000) {
+    errors.message = "please enter a message (up to 4000 characters)";
+  }
+  if (Object.keys(errors).length) return { ok: false, errors };
   return { ok: true, name: cleanName, email: cleanEmail, message: cleanMessage };
 }
 
@@ -447,7 +457,12 @@ async function handleContact(req, env) {
     return json({ ok: true });
   }
   const valid = validateContact(body);
-  if (!valid.ok) return json({ error: valid.error }, 400);
+  if (!valid.ok) {
+    // Keep the top-level `error` (first field, in form order) for any
+    // caller that only reads one message; `errors` carries all of them.
+    const first = valid.errors.name || valid.errors.email || valid.errors.message || valid.error || "invalid request";
+    return json({ error: first, errors: valid.errors || {} }, 400);
+  }
   if (!env.DB) return json({ error: "contact form is unavailable" }, 503);
   if (!env.EMAIL_TO) {
     console.error("contact: EMAIL_TO secret is not set");

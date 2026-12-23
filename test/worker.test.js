@@ -710,6 +710,13 @@ test("validateContact trims valid input and rejects bad fields", () => {
   assert.equal(validateContact(null).ok, false);
   assert.equal(validateContact({ name: "Ada\r\nBcc: evil@x.com", email: "a@b.co", message: "x" }).ok, false, "CR/LF in name is rejected");
   assert.equal(validateContact({ name: "Ada", email: "a@b.co\r\nBcc: evil@x.com", message: "x" }).ok, false, "embedded CR/LF in email is rejected");
+  // Every bad field is reported, not just the first, so the form can
+  // show a message under each input.
+  const allBad = validateContact({ name: "", email: "nope", message: "" });
+  assert.equal(allBad.ok, false);
+  assert.deepEqual(Object.keys(allBad.errors).sort(), ["email", "message", "name"]);
+  assert.equal(validateContact({ name: "Ada", email: "nope", message: "x" }).errors.email, "please enter a valid email address");
+  assert.deepEqual(validateContact(null).errors, {});
 });
 
 // --- /contact ---
@@ -766,6 +773,17 @@ test("POST /contact validates input and rejects non-POST", async () => {
   assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "" }))).status, 400);
   assert.equal((await call(env, "/contact", { method: "GET" })).status, 405);
   assert.equal(sent.length, 0);
+});
+
+test("POST /contact reports per-field errors and records no attempt for invalid input", async () => {
+  const { env, db, sent } = makeContactEnv();
+  const res = await call(env, "/contact", contactPost({ name: "", email: "nope", message: "" }));
+  assert.equal(res.status, 400);
+  const data = await res.json();
+  assert.deepEqual(Object.keys(data.errors).sort(), ["email", "message", "name"]);
+  assert.equal(data.error, "please enter your name", "top-level error stays the first field");
+  assert.equal(sent.length, 0);
+  assert.equal(db.contactAttempts.length, 0, "invalid input does not consume rate-limit allowance");
 });
 
 test("POST /contact fails closed when binding or EMAIL_TO is missing", async () => {

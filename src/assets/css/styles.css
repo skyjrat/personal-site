@@ -600,6 +600,17 @@ html[data-theme="dark"] .icon-moon { display: none; }
   color: var(--error);
 }
 
+.contact-form .field-error {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+  color: var(--error);
+}
+
+.contact-form input[aria-invalid="true"],
+.contact-form textarea[aria-invalid="true"] {
+  border-color: var(--error-border);
+}
+
 /* ---------------------------- footer ------------------------------ */
 
 .site-footer {
