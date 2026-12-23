@@ -6,7 +6,11 @@
 // headings (##+ renders one level deeper than the post title, so `##`
 // -> h3), paragraphs, bold/italic (asterisks), inline code, fenced code
 // blocks, links and images (http/https, root- or hash-relative only),
-// lists, blockquotes, tables, and --- rules.
+// lists, blockquotes, tables, and --- rules. Images always get
+// loading="lazy" decoding="async"; when the caller passes a dimensions
+// map (src -> { width, height }, e.g. from R2 metadata for /images/),
+// width/height attributes are emitted so the browser reserves space and
+// the page does not shift as images load.
 
 export function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
@@ -35,7 +39,7 @@ export function isSafeUrl(url) {
   );
 }
 
-function renderInline(text) {
+function renderInline(text, dimensions) {
   let out = escapeHtml(text);
   // Code spans first: protect their contents from every later transform.
   const codes = [];
@@ -43,10 +47,18 @@ function renderInline(text) {
     codes.push(`<code>${code}</code>`);
     return `\u0000${codes.length - 1}\u0000`;
   });
-  // Images before links (the leading ! distinguishes them).
-  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) =>
-    isSafeUrl(url) ? `<img src="${url}" alt="${alt}" />` : alt
-  );
+  // Images before links (the leading ! distinguishes them). A known
+  // intrinsic size reserves layout space (no CLS); unknown sizes still
+  // load lazily so they never block first paint.
+  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
+    if (!isSafeUrl(url)) return alt;
+    const dims = dimensions?.get(url);
+    const size =
+      dims && Number.isInteger(dims.width) && Number.isInteger(dims.height) && dims.width > 0 && dims.height > 0
+        ? ` width="${dims.width}" height="${dims.height}"`
+        : "";
+    return `<img src="${url}" alt="${alt}"${size} loading="lazy" decoding="async" />`;
+  });
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) =>
     isSafeUrl(url) ? `<a href="${url}">${label}</a>` : label
@@ -55,7 +67,7 @@ function renderInline(text) {
   return out.replace(/\u0000(\d+)\u0000/g, (m, idx) => codes[Number(idx)]);
 }
 
-export function renderMarkdown(body) {
+export function renderMarkdown(body, dimensions) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
   const isBlank = (l) => l.trim() === "";
   const isFence = (l) => /^```[A-Za-z0-9+-]*\s*$/.test(l);
@@ -89,7 +101,7 @@ export function renderMarkdown(body) {
     const h = line.match(/^(#{1,6})[ \t]+(.+)$/);
     if (h) {
       const level = Math.min(2 + h[1].length - 1, 6); // # -> h2, ## -> h3, ...
-      out.push(`<h${level}>${renderInline(h[2].trim())}</h${level}>`);
+      out.push(`<h${level}>${renderInline(h[2].trim(), dimensions)}</h${level}>`);
       i++;
       continue;
     }
@@ -105,8 +117,8 @@ export function renderMarkdown(body) {
         rows.push(splitRow(lines[i])); i++;
       }
       out.push(
-        `<table><thead><tr>${header.map((c) => `<th>${renderInline(c)}</th>`).join("")}</tr></thead>` +
-          `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+        `<table><thead><tr>${header.map((c) => `<th>${renderInline(c, dimensions)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c, dimensions)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
       );
       continue;
     }
@@ -114,7 +126,7 @@ export function renderMarkdown(body) {
     if (isQuote(line)) {
       const quoted = [];
       while (i < lines.length && isQuote(lines[i])) { quoted.push(lines[i].replace(/^>\s?/, "")); i++; }
-      out.push(`<blockquote><p>${renderInline(quoted.join(" "))}</p></blockquote>`);
+      out.push(`<blockquote><p>${renderInline(quoted.join(" "), dimensions)}</p></blockquote>`);
       continue;
     }
 
@@ -125,7 +137,7 @@ export function renderMarkdown(body) {
         items.push(lines[i].replace(/^(?:[-*]|\d+\.) /, "")); i++;
       }
       const tag = ordered ? "ol" : "ul";
-      out.push(`<${tag}>${items.map((it) => `<li>${renderInline(it)}</li>`).join("")}</${tag}>`);
+      out.push(`<${tag}>${items.map((it) => `<li>${renderInline(it, dimensions)}</li>`).join("")}</${tag}>`);
       continue;
     }
 
@@ -133,7 +145,7 @@ export function renderMarkdown(body) {
     while (i < lines.length && !isBlank(lines[i]) && !startsBlock(lines[i], lines[i + 1])) {
       para.push(lines[i].trim()); i++;
     }
-    if (para.length) out.push(`<p>${renderInline(para.join(" "))}</p>`);
+    if (para.length) out.push(`<p>${renderInline(para.join(" "), dimensions)}</p>`);
   }
   return out.join("\n");
 }

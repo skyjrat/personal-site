@@ -1239,6 +1239,89 @@ function imageKey(ext) {
   return base64url(crypto.getRandomValues(new Uint8Array(18))) + "." + ext;
 }
 
+// Intrinsic dimensions read straight from an image's header bytes, so
+// rendered <img> tags can carry width/height and reserve layout space
+// (no CLS while images load). Dependency-free and bounded: it only ever
+// inspects the first few hundred bytes of the formats uploads accept.
+// Returns { width, height } or null when the header is unrecognised —
+// callers then render without dimensions, as before.
+function parseImageDimensions(bytes, type) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const u16be = (o) => (b[o] << 8) | b[o + 1];
+  const u16le = (o) => b[o] | (b[o + 1] << 8);
+  const u24le = (o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+  const ok = (w, h) => (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 ? { width: w, height: h } : null);
+  try {
+    if (type === "image/png" && b.length >= 24) {
+      // PNG signature + IHDR: width and height are big-endian at 16/20.
+      if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return ok(u16be(16) << 16 | u16be(18), u16be(20) << 16 | u16be(22));
+      return null;
+    }
+    if (type === "image/gif" && b.length >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+      return ok(u16le(6), u16le(8)); // little-endian logical screen size
+    }
+    if (type === "image/webp" && b.length >= 21 && b[0] === 0x52 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+      const chunk = String.fromCharCode(b[12], b[13], b[14], b[15]);
+      if (chunk === "VP8X" && b.length >= 30) return ok(u24le(24) + 1, u24le(27) + 1); // extended header stores dims minus one
+      if (chunk === "VP8 " && b.length >= 30) {
+        // Lossy bitstream: 14-bit dims at 26/28, masked off the scale bits.
+        if (b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return ok(u16le(26) & 0x3fff, u16le(28) & 0x3fff);
+        return null;
+      }
+      if (chunk === "VP8L" && b.length >= 25 && b[20] === 0x2f) {
+        // Lossless: 14-bit width-1 and height-1 packed into a LE uint32 at 21.
+        const v = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);
+        return ok((v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1);
+      }
+      return null;
+    }
+    if (type === "image/jpeg" && b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+      // Walk segments until a Start-Of-Frame marker carries the dims.
+      const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+      let i = 2;
+      while (i + 4 <= b.length) {
+        if (b[i] !== 0xff) return null;
+        const marker = b[i + 1];
+        if (marker === 0xda || marker === 0xd9) return null; // start of scan / end of image, no SOF seen
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { i += 2; continue; } // standalone markers, no length field
+        const len = u16be(i + 2);
+        if (len < 2 || i + 2 + len > b.length) return null;
+        if (SOF.has(marker)) {
+          if (len < 7) return null;
+          return ok(u16be(i + 7), u16be(i + 5)); // height first, then width
+        }
+        i += 2 + len;
+      }
+      return null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// Resolve intrinsic sizes for every /images/ reference in a post body
+// from the R2 customMetadata recorded at upload, so public and preview
+// renders can emit width/height. Missing binding, missing objects, or
+// uploads from before dimensions were recorded simply yield no entry —
+// the image still renders, just without reserved space.
+async function imageDimensionsForBody(env, body) {
+  const dims = new Map();
+  if (!env.IMAGES) return dims;
+  const keys = [...new Set([...String(body ?? "").matchAll(/\/(images\/[A-Za-z0-9_-]+\.(?:jpg|png|webp|gif))/g).map((m) => m[1])])].slice(0, 20);
+  await Promise.all(keys.map(async (key) => {
+    try {
+      const meta = await env.IMAGES.head(key.slice("images/".length));
+      const w = Number(meta?.customMetadata?.width);
+      const h = Number(meta?.customMetadata?.height);
+      if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) dims.set("/" + key, { width: w, height: h });
+    } catch {
+      // A failed head must not fail the page render.
+    }
+  }));
+  return dims;
+}
+
 async function handleImageUpload(req, env) {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   if (!env.IMAGES) return json({ error: "image uploads are unavailable" }, 503);
@@ -1252,8 +1335,15 @@ async function handleImageUpload(req, env) {
   if (!checked.ok) return json({ error: checked.error }, checked.status);
   const file = form.get("image");
   const key = imageKey(checked.ext);
-  await env.IMAGES.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: checked.type } });
-  return json({ url: "/images/" + key });
+  const bytes = await file.arrayBuffer();
+  const dims = parseImageDimensions(bytes, checked.type);
+  await env.IMAGES.put(key, bytes, {
+    httpMetadata: { contentType: checked.type },
+    // Recorded so renders can emit width/height (no CLS); omitted when
+    // the header could not be parsed — the image still serves fine.
+    ...(dims ? { customMetadata: { width: String(dims.width), height: String(dims.height) } } : {}),
+  });
+  return json({ url: "/images/" + key, ...(dims ? { width: dims.width, height: dims.height } : {}) });
 }
 
 async function handleImage(req, env) {
@@ -1424,12 +1514,16 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
         var day = Number(m[3]);
         return month >= 1 && month <= 12 && day >= 1 && day <= 31 ? day + " " + months[month - 1] + " " + m[1] : iso;
       }
+      // Intrinsic sizes returned by uploads this session, so the live
+      // preview reserves the same space the public page will. Images
+      // already saved before an edit resolve their sizes on the server.
+      var uploadedDims = {};
       function renderLivePreview() {
         var words = bodyEl.value.replace(/\`\`\`[\\s\\S]*?(\`\`\`|$)/g, " ").split(/\\s+/).filter(Boolean).length;
         out.innerHTML =
           "<h1>" + escapeHtml(titleEl.value.trim() || "Untitled") + "</h1>" +
           "<p class=\\"post-date\\">" + escapeHtml(formatPreviewDate(dateEl.value)) + " · " + Math.max(1, Math.ceil(words / 200)) + " min read</p>" +
-          renderMarkdown(bodyEl.value);
+          renderMarkdown(bodyEl.value, new Map(Object.entries(uploadedDims)));
       }
       [titleEl, dateEl, bodyEl].forEach(function (el) { el.addEventListener("input", renderLivePreview); });
       renderLivePreview();
@@ -1451,6 +1545,7 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
           .then(function (r) {
             return r.json().catch(function () { return {}; }).then(function (d) {
               if (!r.ok) throw new Error(d.error || "upload failed");
+              if (d.width && d.height) uploadedDims[d.url] = { width: d.width, height: d.height };
               return d.url;
             });
           })
@@ -1550,11 +1645,12 @@ async function readPostForm(req) {
 // gate, with a banner and noindex so drafts never leak into search.
 // Works for saved posts (GET .../preview) and for unsaved form input
 // (POST with action=preview), without writing anything to D1.
-function previewPostPage(post, nonce, note, backHref, backLabel) {
+async function previewPostPage(post, nonce, note, backHref, backLabel, env) {
   // Strip the analytics pixel: postPage() includes it for public pages,
   // but a preview is an admin view — recording it would pollute the
   // /404 bucket (normalizeTrackPath collapses /admin/... to /404).
-  const page = postPage(post, null, null, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body))
+  const dims = await imageDimensionsForBody(env, post.body);
+  const page = postPage(post, null, null, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body))
     .replace(TRACK_SCRIPT(nonce), "");
   const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
   const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)} <a class="preview-back" href="${escapeHtml(backHref)}">${escapeHtml(backLabel)}</a></div>`);
@@ -1580,7 +1676,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validatePost(data, { isNew: true });
     if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce);
-    if (data.action === "preview") return previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.", "/admin/posts/new", "← Back to the form");
+    if (data.action === "preview") return await previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.", "/admin/posts/new", "← Back to the form", env);
     if (await getPostAdmin(env, checked.value.slug)) {
       return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
@@ -1602,7 +1698,7 @@ async function handlePosts(req, url, env, nonce) {
   if (previewMatch && req.method === "GET") {
     const post = await getPostAdmin(env, previewMatch[1]);
     if (!post) return new Response("Not found", { status: 404 });
-    return previewPostPage(post, nonce, post.status === "published" ? "Preview of a published post — the public URL shows the same page." : "Draft preview — this post is not visible on the public site yet.", `/admin/posts/${encodeURIComponent(post.slug)}/edit`, "← Back to edit");
+    return await previewPostPage(post, nonce, post.status === "published" ? "Preview of a published post — the public URL shows the same page." : "Draft preview — this post is not visible on the public site yet.", `/admin/posts/${encodeURIComponent(post.slug)}/edit`, "← Back to edit", env);
   }
   if (deleteMatch && req.method === "POST") {
     await env.DB.prepare("DELETE FROM posts WHERE slug = ?").bind(deleteMatch[1]).run();
@@ -1621,7 +1717,7 @@ async function handlePosts(req, url, env, nonce) {
     if (!checked.ok) {
       return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce);
     }
-    if (data.action === "preview") return previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.", `/admin/posts/${encodeURIComponent(slug)}/edit`, "← Back to edit");
+    if (data.action === "preview") return await previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.", `/admin/posts/${encodeURIComponent(slug)}/edit`, "← Back to edit", env);
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
       return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
     }
@@ -1896,7 +1992,8 @@ async function handlePost(req, env, nonce) {
     const prev = idx > 0 ? listRes.results[idx - 1] : null;
     const next = idx >= 0 && idx < listRes.results.length - 1 ? listRes.results[idx + 1] : null;
     postCache.set(slug, { post, prev, next });
-    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body), readingMinutes(post.body), firstPostImage(post.body)), nonce), {
+    const dims = await imageDimensionsForBody(env, post.body);
+    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body)), nonce), {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },
     });
@@ -1904,7 +2001,8 @@ async function handlePost(req, env, nonce) {
     console.error(`post render failed for ${slug}:`, err);
     const cached = postCache.get(slug);
     if (cached) {
-      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body), readingMinutes(cached.post.body), firstPostImage(cached.post.body)), nonce), {
+      const dims = await imageDimensionsForBody(env, cached.post.body);
+      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body, dims), readingMinutes(cached.post.body), firstPostImage(cached.post.body)), nonce), {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -2224,6 +2322,8 @@ export {
   validatePost,
   validateImageUpload,
   firstPostImage,
+  imageDimensionsForBody,
+  parseImageDimensions,
   slugify,
   normalizeTrackPath,
   trackAllowed,

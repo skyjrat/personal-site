@@ -23,6 +23,8 @@ git add -A && git commit -m "changes" && git push
 
 > **After every push: purge the cache.** CSS/JS are edge-cached by a Cache Rule in the Cloudflare dashboard (that rule lives outside this repo, not in `wrangler.jsonc`), so visitors would otherwise keep the previous CSS/JS until it expires. Once the deploy is green, go to **Caching → Purge Everything** in the Cloudflare dashboard. (The pre-push hook prints this reminder.)
 
+> **Flatten the `http://www` redirect (one-time, dashboard only).** The Worker 301-redirects `https://www.skyjrat.com/*` to the apex, but Cloudflare's HTTPS rewrite first sends `http://www…` to `https://www…`, making two hops. To send both schemes straight to the apex in one hop, add a **Redirect Rule** (Rules → Redirect Rules, placed first so it runs before the HTTPS rewrite): when the hostname equals `www.skyjrat.com`, redirect to `https://skyjrat.com` followed by the request's path, with the query string preserved. Verify afterwards with `curl -sI http://www.skyjrat.com/posts/hello` — it should return a single `301` to `https://skyjrat.com/posts/hello`.
+
 > **Prerequisites — do these once, before the first deploy that needs them.** The production D1 database and R2 bucket already referenced by `wrangler.jsonc` must exist (deploying does not create them), and the admin password secrets below must be set. Until the three `PW_*` secrets exist, the public site works fine, but new admin logins fail with a 503 (existing sessions are unaffected).
 
 ## Run it locally
@@ -108,7 +110,7 @@ Post bodies are Markdown rendered by an allowlist-only renderer that escapes raw
 
 ## Images (R2)
 
-Post images are uploaded from the Writing editor (choose a file, add alt text, **Upload & insert** — it drops `![alt](/images/<key>)` into the body at the cursor). They are stored in an R2 bucket and served by the Worker at `/images/<key>` with immutable caching for a year. JPEG, PNG, WebP and GIF, up to 5 MB; SVG is rejected (it can carry script). A post's first `/images/` image becomes its `og:image` (falling back to the site-wide `og-image.png`). Deleting a post does not delete its images.
+Post images are uploaded from the Writing editor (choose a file, add alt text, **Upload & insert** — it drops `![alt](/images/<key>)` into the body at the cursor). They are stored in an R2 bucket and served by the Worker at `/images/<key>` with immutable caching for a year. The upload parses the image header to record its intrinsic dimensions as R2 `customMetadata`, and rendered posts emit `width`/`height` (plus `loading="lazy"`/`decoding="async"`) so the layout reserves space and does not shift while images load; images without recorded dimensions still render, just without reserved space. JPEG, PNG, WebP and GIF, up to 5 MB; SVG is rejected (it can carry script). A post's first `/images/` image becomes its `og:image` (falling back to the site-wide `og-image.png`). Deleting a post does not delete its images.
 
 **One-time setup (owner):** the bucket must exist before `wrangler deploy`:
 

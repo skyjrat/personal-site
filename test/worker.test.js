@@ -33,6 +33,8 @@ import {
   validatePost,
   validateImageUpload,
   firstPostImage,
+  imageDimensionsForBody,
+  parseImageDimensions,
   slugify,
   verifyPassword,
 } from "../src/worker.js";
@@ -469,14 +471,18 @@ function fakeAssets() {
 }
 
 class FakeR2 {
-  constructor() { this.store = new Map(); } // key -> { body: ArrayBuffer, contentType }
+  constructor() { this.store = new Map(); } // key -> { body, contentType, customMetadata }
   async put(key, value, opts) {
-    this.store.set(key, { body: value instanceof ArrayBuffer ? value : await value.arrayBuffer(), contentType: opts?.httpMetadata?.contentType });
+    this.store.set(key, { body: value instanceof ArrayBuffer ? value : await value.arrayBuffer(), contentType: opts?.httpMetadata?.contentType, customMetadata: opts?.customMetadata });
     return {};
   }
   async get(key) {
     const o = this.store.get(key);
-    return o ? { body: o.body, httpMetadata: { contentType: o.contentType } } : null;
+    return o ? { body: o.body, httpMetadata: { contentType: o.contentType }, customMetadata: o.customMetadata } : null;
+  }
+  async head(key) {
+    const o = this.store.get(key);
+    return o ? { customMetadata: o.customMetadata, httpMetadata: { contentType: o.contentType } } : null;
   }
 }
 
@@ -810,7 +816,7 @@ test("renderMarkdown only links to safe URLs", () => {
   assert.match(html, /<a href="\/posts\/x">rel<\/a>/);
   assert.doesNotMatch(html, /javascript:/);
   assert.doesNotMatch(html, /href="\/\/evil/);
-  assert.match(html, /<img src="https:\/\/example\.com\/a\.png" alt="img" \/>/);
+  assert.match(html, /<img src="https:\/\/example\.com\/a\.png" alt="img" loading="lazy" decoding="async" \/>/);
   assert.doesNotMatch(html, /data:text/);
 });
 
@@ -1243,6 +1249,80 @@ test("validateImageUpload accepts the raster types and rejects SVG, empty and ov
   assert.equal(validateImageUpload({ type: "image/png", size: 0 }).status, 400);
   assert.equal(validateImageUpload({ type: "image/png", size: 5 * 1024 * 1024 + 1 }).status, 413);
   assert.equal(validateImageUpload(null).status, 400);
+});
+
+// Minimal image headers: just enough for parseImageDimensions to read.
+function pngHeader(w, h) {
+  const b = new Uint8Array(24);
+  [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].forEach((v, i) => (b[i] = v));
+  const put32 = (o, v) => { b[o] = v >>> 24; b[o + 1] = v >>> 16; b[o + 2] = v >>> 8; b[o + 3] = v; };
+  put32(16, w); put32(20, h);
+  return b;
+}
+function gifHeader(w, h) {
+  const b = new Uint8Array(10); const s = "GIF89a";
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  b[6] = w & 0xff; b[7] = w >> 8; b[8] = h & 0xff; b[9] = h >> 8;
+  return b;
+}
+function jpegHeader(w, h) {
+  // SOI, an APP0 segment to walk past, then SOF0 with height then width.
+  return new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x07, 0x08, h >> 8, h & 0xff, w >> 8, w & 0xff]);
+}
+function webpVp8xHeader(w, h) {
+  const b = new Uint8Array(30); const s = "RIFF"; const t = "WEBP";
+  for (let i = 0; i < 4; i++) { b[i] = s.charCodeAt(i); b[8 + i] = t.charCodeAt(i); }
+  b.set([0x56, 0x50, 0x38, 0x58], 12); // "VP8X"
+  const put24 = (o, v) => { b[o] = v & 0xff; b[o + 1] = (v >> 8) & 0xff; b[o + 2] = (v >> 16) & 0xff; };
+  put24(24, w - 1); put24(27, h - 1);
+  return b;
+}
+function webpVp8lHeader(w, h) {
+  const b = new Uint8Array(25); const s = "RIFF"; const t = "WEBP";
+  for (let i = 0; i < 4; i++) { b[i] = s.charCodeAt(i); b[8 + i] = t.charCodeAt(i); }
+  b.set([0x56, 0x50, 0x38, 0x4c], 12); // "VP8L"
+  b[20] = 0x2f;
+  const v = (w - 1) | ((h - 1) << 14);
+  b[21] = v & 0xff; b[22] = (v >> 8) & 0xff; b[23] = (v >> 16) & 0xff; b[24] = (v >> 24) & 0xff;
+  return b;
+}
+
+test("parseImageDimensions reads PNG, GIF, JPEG and WebP headers", () => {
+  assert.deepEqual(parseImageDimensions(pngHeader(640, 480), "image/png"), { width: 640, height: 480 });
+  assert.deepEqual(parseImageDimensions(gifHeader(320, 200), "image/gif"), { width: 320, height: 200 });
+  assert.deepEqual(parseImageDimensions(jpegHeader(800, 600), "image/jpeg"), { width: 800, height: 600 });
+  assert.deepEqual(parseImageDimensions(webpVp8xHeader(1024, 768), "image/webp"), { width: 1024, height: 768 });
+  assert.deepEqual(parseImageDimensions(webpVp8lHeader(300, 150), "image/webp"), { width: 300, height: 150 });
+  // Mismatched type, garbage, and truncated headers all fail closed.
+  assert.equal(parseImageDimensions(pngHeader(10, 10), "image/gif"), null);
+  assert.equal(parseImageDimensions(new Uint8Array([1, 2, 3, 4]), "image/png"), null);
+  assert.equal(parseImageDimensions(new Uint8Array(10), "image/jpeg"), null);
+  assert.equal(parseImageDimensions(pngHeader(0, 10), "image/png"), null);
+});
+
+test("renderMarkdown emits width/height when dimensions are known, lazy otherwise", () => {
+  const dims = new Map([["/images/abc.png", { width: 640, height: 480 }]]);
+  assert.match(renderMarkdown("![chart](/images/abc.png)", dims), /<img src="\/images\/abc\.png" alt="chart" width="640" height="480" loading="lazy" decoding="async" \/>/);
+  assert.match(renderMarkdown("![x](https://example.com/x.png)"), /<img src="https:\/\/example\.com\/x\.png" alt="x" loading="lazy" decoding="async" \/>/);
+  assert.doesNotMatch(renderMarkdown("![chart](/images/abc.png)"), /width=/);
+});
+
+test("upload records dimensions and a published post renders them", async () => {
+  const { env, images } = makeEnv();
+  const cookie = await loginAs(env);
+  const res = await uploadImage(env, new File([pngHeader(640, 480)], "pic.png", { type: "image/png" }), cookie);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.width, 640);
+  assert.equal(data.height, 480);
+  assert.equal(images.store.get(data.url.slice("/images/".length)).customMetadata.width, "640");
+  const dims = await imageDimensionsForBody(env, `Intro ![chart](${data.url})`);
+  assert.deepEqual(dims.get(data.url), { width: 640, height: 480 });
+  await call(env, "/admin/posts", postForm({
+    title: "With Sized Image", slug: "with-sized-image", date: "2026-12-22", excerpt: "", body: `Intro.\n\n![chart](${data.url})`, status: "published",
+  }, cookie));
+  const body = await (await call(env, "/posts/with-sized-image")).text();
+  assert.match(body, new RegExp(`<img src="${data.url.replaceAll("/", "\\/")}" alt="chart" width="640" height="480" loading="lazy"`));
 });
 
 test("firstPostImage picks the first /images/ image, not external ones", () => {
