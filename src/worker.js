@@ -846,13 +846,8 @@ function adminHeader(nonce, active) {
     `<a class="nav-links-a"${href === active ? ' aria-current="page"' : ""} href="${href}">${label}</a>`;
   return `<header class="site-header">
   <nav class="nav container" aria-label="Primary">
-    <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
-    <div class="nav-right">
-      <span class="nav-badge">private</span>
-      ${nav("/admin", "Hub")}
-      ${nav("/admin/traffic", "Traffic")}
-      ${nav("/admin/projects", "Projects")}
-      ${nav("/admin/posts", "Writing")}
+    <div class="nav-brand">
+      <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
         <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4 1.4m11.4 11.4 1.4 1.4"/>
@@ -861,6 +856,13 @@ function adminHeader(nonce, active) {
           <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
         </svg>
       </button>
+    </div>
+    <div class="nav-right">
+      <span class="nav-badge">private</span>
+      ${nav("/admin", "Hub")}
+      ${nav("/admin/traffic", "Traffic")}
+      ${nav("/admin/projects", "Projects")}
+      ${nav("/admin/posts", "Writing")}
       <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
     </div>
   </nav>
@@ -1909,9 +1911,9 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   <meta property="og:image:alt" content="skyjrat — projects &amp; writing" />` : ""}
   <link rel="canonical" href="https://skyjrat.com/posts/${escapeHtml(post.slug)}" />
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
-  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:card" content="${og === "https://skyjrat.com/og-image.png" ? "summary" : "summary_large_image"}" />
   <script type="application/ld+json">${ld}</script>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%235f2d54'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%2356264e'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/css/styles.css" />
   ${THEME_SCRIPT(nonce)}
   <script src="/js/main.js" defer></script>
@@ -1920,14 +1922,8 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <nav class="nav container" aria-label="Primary">
-      <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
-      <div class="nav-right">
-        <ul class="nav-links">
-          <li><a href="/#about">About</a></li>
-          <li><a href="/#projects">Projects</a></li>
-          <li><a href="/#writing">Writing</a></li>
-          <li><a href="/#find-me">Find me</a></li>
-        </ul>
+      <div class="nav-brand">
+        <a class="nav-logo" href="/">skyjrat<span class="accent-dot">.</span></a>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">
           <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>
@@ -1936,6 +1932,14 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
           </svg>
         </button>
+      </div>
+      <div class="nav-right">
+        <ul class="nav-links">
+          <li><a href="/#about">About</a></li>
+          <li><a href="/#projects">Projects</a></li>
+          <li><a href="/#writing">Writing</a></li>
+          <li><a href="/#find-me">Find me</a></li>
+        </ul>
       </div>
     </nav>
   </header>
@@ -1958,6 +1962,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
       <p>© <span id="year"></span> skyjrat. Built by hand with plain HTML, CSS &amp; JS.</p>
       <nav class="footer-links" aria-label="Footer">
         <a href="/admin">admin</a>
+        <a href="/feed.xml">RSS</a>
         <a href="/#writing">All writing →</a>
       </nav>
     </div>
