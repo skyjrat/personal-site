@@ -40,7 +40,10 @@ export function isSafeUrl(url) {
 }
 
 function renderInline(text, dimensions) {
-  let out = escapeHtml(text);
+  // Drop NUL bytes first: code spans are protected with \u0000 placeholders
+  // below, so a literal NUL in the source could collide with the restore
+  // step and inject a <code> element from plain text.
+  let out = escapeHtml(String(text).replace(/\u0000/g, ""));
   // Code spans first: protect their contents from every later transform.
   const codes = [];
   out = out.replace(/`([^`\n]+)`/g, (m, code) => {

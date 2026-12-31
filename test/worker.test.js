@@ -16,6 +16,7 @@ import {
   buildSeries,
   escapeHtml,
   fmtDay,
+  formatRfc822,
   getAuthConfig,
   getSessionToken,
   hashToken,
@@ -35,6 +36,7 @@ import {
   validateImageUpload,
   firstPostImage,
   imageDimensionsForBody,
+  imageMagicMatches,
   parseImageDimensions,
   slugify,
   verifyPassword,
@@ -210,6 +212,11 @@ test("bucketReferrer buckets known hosts and drops everything else", () => {
   assert.equal(bucketReferrer("https://duckduckgo.com/?q=x", own), "search");
   assert.equal(bucketReferrer("https://example.com/?secret=1", own), "other");
   assert.equal(bucketReferrer("not a url", own), "other");
+  // Suffix attacks must not match: only real subdomains count.
+  assert.equal(bucketReferrer("https://github.com.evil.example/x", own), "other");
+  assert.equal(bucketReferrer("https://evilgithub.com/x", own), "other");
+  assert.equal(bucketReferrer("https://social.mastodon.xyz/@a", own), "mastodon");
+  assert.equal(bucketReferrer("https://www.google.com/search", own), "search");
 });
 
 // ---------------------------------------------------------------------------
@@ -357,6 +364,7 @@ class RouterDB {
       },
       async first() {
         const a = stmt._args;
+        if (sql.startsWith("SELECT 1 AS ok FROM seeded")) return db.seeded ? { ok: 1 } : null;
         if (sql.startsWith("SELECT token FROM sessions")) {
           const row = db.sessions.get(a[0]);
           return row && row.expires_at > a[1] ? { token: a[0] } : null;
@@ -889,12 +897,40 @@ test("renderMarkdown protects code spans from emphasis transforms", () => {
   assert.doesNotMatch(renderMarkdown("Use `**not bold**` here"), /<strong>/);
 });
 
+test("renderMarkdown handles unclosed fences, seven hashes, empty bodies and unsafe images", () => {
+  // An unclosed fence swallows the rest of the body instead of breaking.
+  assert.match(renderMarkdown("```js\nconst x = 1;\nno closing fence"), /<pre><code class="language-js">const x = 1;\nno closing fence<\/code><\/pre>/);
+  assert.equal(renderMarkdown(""), "");
+  assert.equal(renderMarkdown("   \n  \n"), "");
+  // Seven hashes is not a heading in this subset — it stays a paragraph.
+  assert.match(renderMarkdown("####### too many"), /<p>####### too many<\/p>/);
+  // Unsafe image URLs drop to the alt text (trailing paren stays as text).
+  assert.equal(renderMarkdown("![pic](javascript:alert(1))"), "<p>pic)</p>");
+  assert.doesNotMatch(renderMarkdown("![pic](javascript:alert(1))"), /<img/);
+});
+
+test("renderMarkdown strips NUL bytes so they cannot collide with code placeholders", () => {
+  // Literal NULs in the source must not be able to trigger the \u0000
+  // placeholder restore and inject a <code> element from plain text.
+  assert.equal(renderMarkdown("a\u0000b"), "<p>ab</p>");
+  const html = renderMarkdown("\u0000 0 \u0000 and `real`");
+  assert.doesNotMatch(html, /<code>\u0000/);
+  assert.match(html, /<code>real<\/code>/);
+});
+
 test("isSafeUrl, readingMinutes and formatPostDate", () => {
   assert.equal(isSafeUrl("https://example.com"), true);
   assert.equal(isSafeUrl("/posts/x"), true);
   assert.equal(isSafeUrl("#top"), true);
   assert.equal(isSafeUrl("javascript:alert(1)"), false);
   assert.equal(isSafeUrl("//evil.example"), false);
+  assert.equal(isSafeUrl("mailto:owner@example.com"), true);
+  assert.equal(isSafeUrl("HTTPS://EXAMPLE.COM"), true);
+  assert.equal(isSafeUrl("posts/x"), false); // bare relative URLs are not allowlisted
+  assert.equal(isSafeUrl("https://example.com/a b"), false); // whitespace/control chars
+  assert.equal(isSafeUrl("https://example.com/\u0001x"), false);
+  assert.equal(isSafeUrl(""), false);
+  assert.equal(isSafeUrl(42), false);
   assert.equal(readingMinutes("one two three"), 1);
   assert.equal(readingMinutes(Array(401).fill("word").join(" ")), 3);
   assert.equal(formatPostDate("2026-12-01"), "1 Dec 2026");
@@ -966,6 +1002,14 @@ test("GET /feed.xml and /sitemap.xml are generated from published posts", async 
   assert.match(sitemap.headers.get("content-type"), /application\/xml/);
   const mapBody = await sitemap.text();
   assert.match(mapBody, /<loc>https:\/\/skyjrat\.com\/posts\/hello<\/loc>/);
+
+  // Feed/sitemap are read-only: writes are rejected, HEAD is headers-only.
+  assert.equal((await call(env, "/feed.xml", { method: "POST" })).status, 405);
+  assert.equal((await call(env, "/sitemap.xml", { method: "POST" })).status, 405);
+  assert.equal((await call(env, "/feed.xml", { method: "PUT" })).status, 405);
+  const headFeed = await call(env, "/feed.xml", { method: "HEAD" });
+  assert.equal(headFeed.status, 200);
+  assert.equal(await headFeed.text(), "");
   assert.match(mapBody, /<lastmod>2026-12-01<\/lastmod>/);
 });
 
@@ -1097,6 +1141,14 @@ test("validatePost rejects bad dates, empty bodies, bad slugs and oversized fiel
   assert.equal(validatePost({ ...base, body: "   " }).ok, false);
   assert.equal(validatePost({ ...base, slug: "Bad Slug" }).ok, false);
   assert.equal(validatePost({ ...base, excerpt: "x".repeat(301) }).ok, false);
+  // Real-calendar check: 2026 is not a leap year, 2028 is.
+  assert.equal(validatePost({ ...base, date: "2026-02-29" }).ok, false);
+  assert.equal(validatePost({ ...base, date: "2028-02-29" }).ok, true);
+});
+
+test("formatRfc822 renders noon UTC and falls back for bad dates", () => {
+  assert.equal(formatRfc822("2026-12-01"), "Tue, 01 Dec 2026 12:00:00 +0000");
+  assert.match(formatRfc822("not-a-date"), /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} \+0000$/);
 });
 
 test("unauthenticated /admin/posts redirects to login", async () => {
@@ -1391,9 +1443,19 @@ const uploadImage = (env, file, cookie) => {
   return call(env, "/admin/images", { method: "POST", headers: cookie ? { cookie } : {}, body: fd });
 };
 
+test("imageMagicMatches checks signatures against the declared type", () => {
+  assert.equal(imageMagicMatches(pngHeader(1, 1), "image/png"), true);
+  assert.equal(imageMagicMatches(gifHeader(1, 1), "image/gif"), true);
+  assert.equal(imageMagicMatches(jpegHeader(1, 1), "image/jpeg"), true);
+  assert.equal(imageMagicMatches(webpVp8xHeader(1, 1), "image/webp"), true);
+  assert.equal(imageMagicMatches(pngHeader(1, 1), "image/gif"), false); // declared type lies
+  assert.equal(imageMagicMatches(new Uint8Array([1, 2, 3, 4]), "image/png"), false);
+  assert.equal(imageMagicMatches(pngHeader(1, 1), "image/svg+xml"), false);
+});
+
 test("image upload: gated, validated, stored, and served immutably", async () => {
   const { env, images } = makeEnv();
-  const png = new File([new Uint8Array([1, 2, 3, 4])], "pic.png", { type: "image/png" });
+  const png = new File([pngHeader(640, 480)], "pic.png", { type: "image/png" });
 
   // Unauthenticated uploads bounce to login.
   assert.equal((await uploadImage(env, png, null)).status, 302);
@@ -1401,6 +1463,9 @@ test("image upload: gated, validated, stored, and served immutably", async () =>
   const cookie = await loginAs(env);
   assert.equal((await uploadImage(env, new File([new Uint8Array([1])], "x.svg", { type: "image/svg+xml" }), cookie)).status, 415);
   assert.equal((await uploadImage(env, new File([new Uint8Array(5 * 1024 * 1024 + 1)], "big.png", { type: "image/png" }), cookie)).status, 413);
+  // Declared type must match the file's magic bytes.
+  assert.equal((await uploadImage(env, new File([new Uint8Array([1, 2, 3, 4])], "fake.png", { type: "image/png" }), cookie)).status, 415);
+  assert.equal((await uploadImage(env, new File([pngHeader(10, 10)], "mismatch.gif", { type: "image/gif" }), cookie)).status, 415);
 
   const res = await uploadImage(env, png, cookie);
   assert.equal(res.status, 200);
@@ -1412,7 +1477,7 @@ test("image upload: gated, validated, stored, and served immutably", async () =>
   assert.equal(served.status, 200);
   assert.equal(served.headers.get("content-type"), "image/png");
   assert.match(served.headers.get("cache-control"), /immutable/);
-  assert.deepEqual([...new Uint8Array(await served.arrayBuffer())], [1, 2, 3, 4]);
+  assert.deepEqual([...new Uint8Array(await served.arrayBuffer())], [...pngHeader(640, 480)]);
 
   assert.equal((await call(env, "/images/nope.png")).status, 404);
   assert.equal((await call(env, "/images/../secret")).status, 404);
@@ -1568,6 +1633,22 @@ test("post nav shows only the neighbours that exist at the ends of the list", as
   assert.doesNotMatch(hello, /Older →/);
 });
 
+test("traffic falls back to 28 days for unknown range values", async () => {
+  const { env } = makeEnv();
+  const cookie = await loginAs(env);
+  for (const bad of ["abc", "999", "0", "2"]) {
+    const body = await (await call(env, `/admin/traffic?range=${bad}`, { headers: { cookie } })).text();
+    assert.match(body, /views · 28 days/, `range=${bad} should fall back to 28 days`);
+    assert.match(body, /class="range-link active" href="\/admin\/traffic\?range=28"/);
+  }
+});
+
+test("/track answers 204 even when the database binding is missing", async () => {
+  const { env } = makeEnv();
+  delete env.DB;
+  assert.equal((await call(env, "/track", { method: "POST", body: JSON.stringify({ p: "/", r: "" }) })).status, 204);
+});
+
 test("track records '/' for malformed bodies and collapses non-page paths to /404", async () => {
   const { env, db } = makeEnv();
   assert.equal((await call(env, "/track", { method: "POST", body: "not json" })).status, 204);
@@ -1637,7 +1718,7 @@ test("images: missing file, missing binding, and HEAD serving", async () => {
   const bucketCookie = await loginAs(noBucket);
   delete noBucket.IMAGES;
   assert.equal((await call(noBucket, "/admin/images", { method: "POST", headers: { cookie: bucketCookie }, body: new FormData() })).status, 503);
-  const png = new File([new Uint8Array([9, 8])], "p.png", { type: "image/png" });
+  const png = new File([pngHeader(10, 10)], "p.png", { type: "image/png" });
   const fd = new FormData(); fd.append("image", png);
   const { url } = await (await call(env, "/admin/images", { method: "POST", headers: { cookie }, body: fd })).json();
   const head = await call(env, url, { method: "HEAD" });

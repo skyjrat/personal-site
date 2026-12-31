@@ -743,11 +743,15 @@ const SEED_POSTS = [
 // No per-isolate flag here: the `seeded` marker row is the source of
 // truth, so a fresh database is seeded on its first request even in a
 // long-lived isolate. INSERT OR IGNORE makes concurrent first requests
-// safe (only one sees changes === 1).
+// safe (duplicate seed rows are ignored, and the marker insert is too).
 async function ensureSeed(db) {
   try {
-    const first = await db.prepare("INSERT OR IGNORE INTO seeded (id) VALUES (1)").run();
-    if (first?.meta && first.meta.changes === 0) return; // already seeded
+    const done = await db.prepare("SELECT 1 AS ok FROM seeded WHERE id = 1").first();
+    if (done) return; // already seeded
+    // The marker is written only after the seed rows land (see below):
+    // setting it first would permanently suppress a retry if an insert
+    // failed midway. INSERT OR IGNORE makes concurrent first requests
+    // safe either way.
     const now = Date.now();
     for (const pr of SEED_PROJECTS) {
       await db
@@ -761,6 +765,7 @@ async function ensureSeed(db) {
         .bind(po.slug, po.title, po.excerpt, po.date, po.body, po.status, now, now, po.tags || "")
         .run();
     }
+    await db.prepare("INSERT OR IGNORE INTO seeded (id) VALUES (1)").run();
   } catch (err) {
     console.error("seed failed:", err);
   }
@@ -1294,6 +1299,28 @@ function imageKey(ext) {
   return base64url(crypto.getRandomValues(new Uint8Array(18))) + "." + ext;
 }
 
+// The declared MIME type alone is not proof of content: check the
+// file's magic bytes against the declared type before storing it
+// under that type's content-type. Signature families only — full
+// parsing stays best-effort in parseImageDimensions.
+function imageMagicMatches(bytes, type) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const sig = (offset, codes) => codes.every((c, i) => b[offset + i] === c);
+  const ascii = (offset, s) => [...s].every((ch, i) => b[offset + i] === ch.charCodeAt(0));
+  switch (type) {
+    case "image/png":
+      return sig(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "image/gif":
+      return ascii(0, "GIF87a") || ascii(0, "GIF89a");
+    case "image/jpeg":
+      return sig(0, [0xff, 0xd8, 0xff]);
+    case "image/webp":
+      return b.length >= 12 && ascii(0, "RIFF") && ascii(8, "WEBP");
+    default:
+      return false;
+  }
+}
+
 // Intrinsic dimensions read straight from an image's header bytes, so
 // rendered <img> tags can carry width/height and reserve layout space
 // (no CLS while images load). Dependency-free and bounded: it only ever
@@ -1390,14 +1417,27 @@ async function handleImageUpload(req, env) {
   if (!checked.ok) return json({ error: checked.error }, checked.status);
   const file = form.get("image");
   const key = imageKey(checked.ext);
-  const bytes = await file.arrayBuffer();
+  let bytes;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    return json({ error: "could not read the uploaded file" }, 400);
+  }
+  if (!imageMagicMatches(bytes, checked.type)) {
+    return json({ error: "file contents do not match its declared image type" }, 415);
+  }
   const dims = parseImageDimensions(bytes, checked.type);
-  await env.IMAGES.put(key, bytes, {
-    httpMetadata: { contentType: checked.type },
-    // Recorded so renders can emit width/height (no CLS); omitted when
-    // the header could not be parsed — the image still serves fine.
-    ...(dims ? { customMetadata: { width: String(dims.width), height: String(dims.height) } } : {}),
-  });
+  try {
+    await env.IMAGES.put(key, bytes, {
+      httpMetadata: { contentType: checked.type },
+      // Recorded so renders can emit width/height (no CLS); omitted when
+      // the header could not be parsed — the image still serves fine.
+      ...(dims ? { customMetadata: { width: String(dims.width), height: String(dims.height) } } : {}),
+    });
+  } catch (err) {
+    console.error("image upload failed:", err);
+    return json({ error: "image storage is unavailable — please try again later" }, 502);
+  }
   return json({ url: "/images/" + key, ...(dims ? { width: dims.width, height: dims.height } : {}) });
 }
 
@@ -1413,7 +1453,13 @@ async function handleImage(req, env) {
   }
   if (!IMAGE_KEY_RE.test(key)) return new Response("Not found", { status: 404 });
   if (!env.IMAGES) return new Response("temporarily unavailable", { status: 503 });
-  const object = await env.IMAGES.get(key);
+  let object;
+  try {
+    object = await env.IMAGES.get(key);
+  } catch (err) {
+    console.error("image read failed:", err);
+    return new Response("image storage is unavailable", { status: 502 });
+  }
   if (!object) return new Response("Not found", { status: 404 });
   const headers = {
     "content-type": object.httpMetadata?.contentType || "application/octet-stream",
@@ -1605,7 +1651,13 @@ function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
             });
           })
           .then(function (url) {
-            var snippet = "![" + (altEl.value.trim() || file.name.replace(/\.[^.]+$/, "")) + "](" + url + ")";
+            // Alt text goes inside ![...](...): strip the characters that
+            // could break out of the brackets and inject more Markdown.
+            var alt = (altEl.value.trim() || file.name.replace(/\.[^.]+$/, ""))
+              .replace(/[\[\]()\\]/g, "")
+              .replace(/\s+/g, " ")
+              .trim();
+            var snippet = "![" + alt + "](" + url + ")";
             var start = bodyEl.selectionStart ?? bodyEl.value.length;
             var end = bodyEl.selectionEnd ?? bodyEl.value.length;
             bodyEl.value = bodyEl.value.slice(0, start) + "\\n" + snippet + "\\n" + bodyEl.value.slice(end);
@@ -2077,6 +2129,9 @@ function formatRfc822(iso) {
 }
 
 async function handleFeed(req, env) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
   if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
   try {
     await ensureSchema(env.DB);
@@ -2086,7 +2141,8 @@ async function handleFeed(req, env) {
       .map((po) => `    <item>\n      <title>${escapeHtml(po.title)}</title>\n      <link>https://skyjrat.com/posts/${escapeHtml(po.slug)}</link>\n      <guid isPermaLink="true">https://skyjrat.com/posts/${escapeHtml(po.slug)}</guid>\n      <pubDate>${formatRfc822(po.date)}</pubDate>\n      <description>${escapeHtml(po.excerpt || po.title)}</description>${parseTags(po.tags).map((t) => `\n      <category>${escapeHtml(t)}</category>`).join("")}\n    </item>`)
       .join("\n");
     const body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>skyjrat</title>\n    <link>https://skyjrat.com/</link>\n    <description>Projects and writing.</description>\n    <language>en</language>\n    <lastBuildDate>${formatRfc822(res.results[0]?.date)}</lastBuildDate>\n    <atom:link href="https://skyjrat.com/feed.xml" rel="self" type="application/rss+xml" />\n${items ? items + "\n" : ""}  </channel>\n</rss>`;
-    return new Response(body, { headers: { "content-type": "application/rss+xml; charset=utf-8" } });
+    // HEAD: same headers, no body.
+    return new Response(req.method === "HEAD" ? null : body, { headers: { "content-type": "application/rss+xml; charset=utf-8" } });
   } catch (err) {
     console.error("feed render failed:", err);
     return new Response("temporarily unavailable", { status: 503 });
@@ -2094,6 +2150,9 @@ async function handleFeed(req, env) {
 }
 
 async function handleSitemap(req, env) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
   if (!env.DB) return new Response("temporarily unavailable", { status: 503 });
   try {
     await ensureSchema(env.DB);
@@ -2105,7 +2164,7 @@ async function handleSitemap(req, env) {
       .map((po) => `  <url>\n    <loc>https://skyjrat.com/posts/${escapeHtml(po.slug)}</loc>\n    <lastmod>${escapeHtml(po.date)}</lastmod>\n  </url>`)
       .join("\n");
     const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${home}\n${posts}\n</urlset>`;
-    return new Response(body, { headers: { "content-type": "application/xml; charset=utf-8" } });
+    return new Response(req.method === "HEAD" ? null : body, { headers: { "content-type": "application/xml; charset=utf-8" } });
   } catch (err) {
     console.error("sitemap render failed:", err);
     return new Response("temporarily unavailable", { status: 503 });
@@ -2365,6 +2424,7 @@ export {
   buildSeries,
   escapeHtml,
   fmtDay,
+  formatRfc822,
   getAuthConfig,
   getSessionToken,
   hashToken,
@@ -2382,6 +2442,7 @@ export {
   validateImageUpload,
   firstPostImage,
   imageDimensionsForBody,
+  imageMagicMatches,
   parseImageDimensions,
   slugify,
   normalizeTrackPath,
