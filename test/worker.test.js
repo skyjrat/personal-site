@@ -12,6 +12,7 @@ import {
   base64urlToBytes,
   bucketReferrer,
   buildCSP,
+  buildHourlySeries,
   buildSeries,
   escapeHtml,
   fmtDay,
@@ -177,6 +178,16 @@ test("buildSeries fills zero days and preserves recorded counts", () => {
   assert.equal(series[2].d, todayKey());
   assert.equal(series[2].n, 5);
   assert.equal(series[0].n, 0);
+});
+
+test("buildHourlySeries fills 24 hourly buckets and preserves counts", () => {
+  const series = buildHourlySeries([]);
+  assert.equal(series.length, 24);
+  assert.ok(series.every((d) => d.n === 0));
+  assert.match(series[0].d, /^\d{4}-\d{2}-\d{2} \d{2}:00$/);
+  const nowHour = `${new Date().toISOString().slice(0, 13).replace("T", " ")}:00`;
+  assert.equal(series[23].d, nowHour);
+  assert.equal(buildHourlySeries([{ d: nowHour, n: "3" }])[23].n, 3);
 });
 
 // ---------------------------------------------------------------------------
@@ -445,6 +456,15 @@ class RouterDB {
           }
           return { results: [...byDay.entries()].map(([d, n]) => ({ d, n })).sort((x, y) => x.d.localeCompare(y.d)) };
         }
+        if (sql.startsWith("SELECT strftime(")) {
+          const byHour = new Map();
+          for (const r of inRange) {
+            const iso = new Date(r.ts).toISOString();
+            const d = `${iso.slice(0, 10)} ${iso.slice(11, 13)}:00`;
+            byHour.set(d, (byHour.get(d) || 0) + 1);
+          }
+          return { results: [...byHour.entries()].map(([d, n]) => ({ d, n })).sort((x, y) => x.d.localeCompare(y.d)) };
+        }
         if (sql.startsWith("SELECT path, COUNT")) return { results: group("path").slice(0, 8) };
         if (sql.startsWith("SELECT referrer, COUNT")) return { results: group("referrer").slice(0, 6) };
         if (sql.startsWith("SELECT country, COUNT")) return { results: group("country", (r) => r.country !== "-").slice(0, 6) };
@@ -595,10 +615,23 @@ test("login flow issues a hashed session; dashboard renders; logout revokes", as
   assert.match(body, /views · 28 days/);
   assert.match(body, /data-height="/);
   assert.doesNotMatch(body, / style="/);
-  assert.equal(nonceCount(body, cspNonce(dash)), 2);
+  // theme-init + chart script + theme-toggle script
+  assert.equal(nonceCount(body, cspNonce(dash)), 3);
+  // Regression: the traffic page once shipped the toggle button with no
+  // click handler (adminShell had it, adminPage didn't).
+  assert.match(body, /getElementById\("theme-toggle"\)/);
+  assert.match(body, /t\.addEventListener\("click"/);
 
   const ranged = await call(env, "/admin/traffic?range=7", { headers: { cookie: `sid=${raw}` } });
   assert.match(await ranged.text(), /views · 7 days/);
+
+  // 24-hour view: hourly buckets, visible bar values, peak/average line.
+  const hourlyPage = await (await call(env, "/admin/traffic?range=1", { headers: { cookie: `sid=${raw}` } })).text();
+  assert.match(hourlyPage, /views · 24 hours/);
+  assert.match(hourlyPage, /chart values/);
+  assert.match(hourlyPage, /data-value="3"/); // all 3 seeded views are in the current hour
+  assert.match(hourlyPage, /peak 3 views/);
+  assert.match(hourlyPage, /hourly views · 24 hours/);
 
   const legacy = await call(env, "/admin?range=7", { headers: { cookie: `sid=${raw}` } });
   assert.equal(legacy.status, 302);
@@ -677,7 +710,10 @@ test("dashboard chart is decorative with a visually-hidden data table", async ()
   const raw = (login.headers.get("set-cookie") || "").split(";")[0].slice(4);
   const dash = await call(env, "/admin/traffic", { headers: { cookie: `sid=${raw}` } });
   const body = await dash.text();
-  assert.match(body, /<div class="chart" aria-hidden="true">/);
+  assert.match(body, /<div class="chart values" aria-hidden="true">/);
+  assert.match(body, /data-value="1"/); // visible per-bar value, not hover-only
+  assert.match(body, /class="chart-axis"/);
+  assert.match(body, /peak 1 view · \d{2} \w{3} · average 0\.0 views\/day/);
   assert.match(body, /<table class="visually-hidden"><caption>Daily views by day \(UTC\)<\/caption>/);
   assert.match(body, /<th scope="row">\d{4}-\d{2}-\d{2}<\/th><td>1<\/td>/);
 });

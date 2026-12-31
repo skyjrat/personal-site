@@ -637,12 +637,17 @@ async function handleTrack(req, env) {
 // The seven reads are independent, so run them concurrently instead of
 // paying seven sequential D1 round-trips per dashboard load.
 async function fetchStats(db, rangeParam) {
-  const rangeDays = [7, 28, 365].includes(Number(rangeParam)) ? Number(rangeParam) : 28;
+  const rangeDays = [1, 7, 28, 365].includes(Number(rangeParam)) ? Number(rangeParam) : 28;
   const since = Date.now() - rangeDays * 86400000;
+  // The 24-hour view buckets by hour instead of by day.
+  const seriesSql =
+    rangeDays === 1
+      ? "SELECT strftime('%Y-%m-%d %H:00', ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d"
+      : "SELECT date(ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d";
 
   const [dailyRes, totalRow, distinctRow, topRes, refRes, countryRes, allTimeRow] =
     await Promise.all([
-      db.prepare("SELECT date(ts / 1000, 'unixepoch') AS d, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY d ORDER BY d").bind(since).all(),
+      db.prepare(seriesSql).bind(since).all(),
       db.prepare("SELECT COUNT(*) AS n FROM pageviews WHERE ts >= ?").bind(since).first(),
       db.prepare("SELECT COUNT(*) AS n FROM (SELECT DISTINCT path FROM pageviews WHERE ts >= ?)").bind(since).first(),
       db.prepare("SELECT path, COUNT(*) AS n FROM pageviews WHERE ts >= ? GROUP BY path ORDER BY n DESC, path ASC LIMIT 8").bind(since).all(),
@@ -673,6 +678,20 @@ function buildSeries(daily, rangeDays) {
     days.push({ d: key, n: byDay.get(key) || 0 });
   }
   return days;
+}
+
+// Same idea for the 24-hour view: 24 hourly buckets (UTC), keys
+// formatted "YYYY-MM-DD HH:00" to match the strftime query above.
+function buildHourlySeries(hourly) {
+  const byHour = new Map(hourly.map((r) => [r.d, Number(r.n)]));
+  const hours = [];
+  const now = Date.now();
+  for (let i = 23; i >= 0; i--) {
+    const iso = new Date(now - i * 3600000).toISOString();
+    const key = `${iso.slice(0, 10)} ${iso.slice(11, 13)}:00`;
+    hours.push({ d: key, n: byHour.get(key) || 0 });
+  }
+  return hours;
 }
 
 function fmtDay(ts) {
@@ -891,35 +910,53 @@ const THEME_TOGGLE_SCRIPT = (nonce) => `<script nonce="${nonce}">
 </script>`;
 
 function adminPage(s, nonce) {
-  const series = buildSeries(s.daily, s.rangeDays);
+  const hourly = s.rangeDays === 1;
+  const series = hourly ? buildHourlySeries(s.daily) : buildSeries(s.daily, s.rangeDays);
   const maxDay = Math.max(1, ...series.map((d) => d.n));
-  const rangeLabel = s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
+  const rangeLabel = hourly ? "24 hours" : s.rangeDays === 365 ? "1 year" : s.rangeDays + " days";
   const plural = (n) => (n === 1 ? "" : "s");
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // "2026-12-19" -> "19 Dec"; "2026-12-19 14:00" -> "19 Dec, 14:00".
+  const bucketLabel = (d) =>
+    `${d.slice(8, 10)} ${MONTHS[Number(d.slice(5, 7)) - 1]}${hourly ? `, ${d.slice(11, 16)}` : ""}`;
+  const axisLabel = (d) => (hourly ? d.slice(11, 16) : bucketLabel(d));
 
   // The bars are decorative (aria-hidden): exact values live in a
   // visually-hidden data table, so screen-reader and keyboard users get
-  // the numbers instead of 365 hover-only tooltips — and it still reads
-  // correctly with JS off, since the table is server-rendered.
+  // the numbers — and it still reads correctly with JS off, since the
+  // table is server-rendered. Sighted users get the same numbers
+  // visibly: per-bar values where bars are wide enough (<= 28), plus
+  // a peak/average line and axis ticks on every range.
   const chartTable =
     s.total > 0
-      ? `<table class="visually-hidden"><caption>Daily views by day (UTC)</caption><thead><tr><th scope="col">Day</th><th scope="col">Views</th></tr></thead><tbody>` +
+      ? `<table class="visually-hidden"><caption>${hourly ? "Views by hour (UTC)" : "Daily views by day (UTC)"}</caption><thead><tr><th scope="col">${hourly ? "Hour" : "Day"}</th><th scope="col">Views</th></tr></thead><tbody>` +
         series
           .map((d) => `<tr><th scope="row">${d.d}</th><td>${d.n}</td></tr>`)
           .join("") +
         `</tbody></table>`
       : "";
 
+  const peak = series.reduce((best, d) => (d.n > best.n ? d : best), series[0] ?? { d: "", n: 0 });
+  const avg = series.length ? (s.total / series.length).toFixed(1) : "0.0";
+  const axisTicks = [...new Set([0, Math.floor(series.length / 3), Math.floor((2 * series.length) / 3), series.length - 1])]
+    .filter((i) => i >= 0 && i < series.length)
+    .map((i) => `<span>${escapeHtml(axisLabel(series[i].d))}</span>`)
+    .join("");
+
   const chart =
     s.total > 0
-      ? `<div class="chart${s.rangeDays > 90 ? " narrow" : ""}" aria-hidden="true">` +
+      ? `<div class="chart-wrap">
+        <p class="chart-meta">peak ${peak.n} view${plural(peak.n)} · ${escapeHtml(bucketLabel(peak.d))} · average ${avg} view${plural(Number(avg))}${hourly ? "/hour" : "/day"} · UTC</p>
+        <div class="chart${s.rangeDays > 90 ? " narrow" : " values"}" aria-hidden="true">` +
         series
           .map(
             (d) =>
-              `<div class="bar" data-height="${Math.max(2, Math.round((d.n / maxDay) * 100))}" title="${d.d} — ${d.n} view${plural(d.n)}"></div>`
+              `<div class="bar" data-height="${Math.max(2, Math.round((d.n / maxDay) * 100))}" data-value="${d.n}" title="${escapeHtml(bucketLabel(d.d))} — ${d.n} view${plural(d.n)}"></div>`
           )
           .join("") +
         `</div>
-      <p class="chart-legend">daily views · ${escapeHtml(rangeLabel)} · days are UTC — hover a bar for details</p>${chartTable}`
+        <div class="chart-axis" aria-hidden="true">${axisTicks}</div>
+        <p class="chart-legend">${hourly ? "hourly" : "daily"} views · ${escapeHtml(rangeLabel)} · UTC</p>${chartTable}</div>`
       : `<p class="muted">No views yet. The moment a page load is recorded it will show up here.</p>`;
 
   const maxPath = Math.max(1, ...s.topPaths.map((r) => Number(r.n)));
@@ -970,7 +1007,7 @@ function adminPage(s, nonce) {
     <div class="container">
       <div class="section-head">
         <h2 class="section-title">Traffic</h2>
-        <div class="range-links" role="group" aria-label="Time range">${rangeLink(7, "7d")}${rangeLink(28, "28d")}${rangeLink(365, "1y")}</div>
+        <div class="range-links" role="group" aria-label="Time range">${rangeLink(1, "24h")}${rangeLink(7, "7d")}${rangeLink(28, "28d")}${rangeLink(365, "1y")}</div>
       </div>
       <div class="card-grid stat-grid">
         <article class="card stat"><span class="stat-num">${s.total}</span><span class="stat-label">views · ${escapeHtml(rangeLabel)}</span></article>
@@ -1018,7 +1055,8 @@ function adminPage(s, nonce) {
   document.querySelectorAll(".topbar span[data-width]").forEach(function (el) {
     el.style.width = el.getAttribute("data-width") + "%";
   });
-</script>`,
+</script>
+${THEME_TOGGLE_SCRIPT(nonce)}`,
       nonce
     )
   );
@@ -2323,6 +2361,7 @@ export {
   base64urlToBytes,
   bucketReferrer,
   buildCSP,
+  buildHourlySeries,
   buildSeries,
   escapeHtml,
   fmtDay,

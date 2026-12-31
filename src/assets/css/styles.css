@@ -1192,6 +1192,19 @@ html.js.reveal-ready .reveal.in {
   color: var(--accent-contrast);
 }
 
+.chart-wrap {
+  margin-top: 0.2rem;
+}
+
+/* Peak / average at a glance, so the chart tells its story before
+   anyone looks at a single bar. */
+.chart-meta {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 .chart {
   display: flex;
   align-items: flex-end;
@@ -1208,7 +1221,13 @@ html.js.reveal-ready .reveal.in {
   gap: 0;
 }
 
+/* Room above the tallest bar for its value label (see .bar::after). */
+.chart.values {
+  padding-top: 1.5rem;
+}
+
 .chart .bar {
+  position: relative;
   flex: 1 0 0;
   min-width: 1px;
   min-height: 2px;
@@ -1217,8 +1236,31 @@ html.js.reveal-ready .reveal.in {
   border-radius: 2px 2px 0 0;
 }
 
+/* Value printed above each bar (<= 28 bars only — see .chart.values).
+   The 365-day view keeps hover tooltips + peak/average + axis instead. */
+.chart.values .bar::after {
+  content: attr(data-value);
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .chart .bar:hover {
   opacity: 1;
+}
+
+.chart-axis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.35rem 0.75rem 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .chart-legend {
@@ -2023,6 +2065,9 @@ html.js.reveal-ready .reveal.in {
   .topbar span {
     background: Highlight;
     opacity: 1;
+  }
+  .chart.values .bar::after {
+    color: CanvasText;
   }
   .preview-banner {
     background: Highlight;
