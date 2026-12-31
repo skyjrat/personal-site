@@ -43,6 +43,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # Each deploy's CSS/JS URLs get ?v=<sha>, so new assets are a
+          # fresh edge-cache entry and no manual purge is needed.
+          ASSET_VERSION: ${{ github.sha }}
 
       # Catch a broken deploy immediately rather than on the next visit.
       # Against the workers.dev URL, not the apex: GitHub runners are

@@ -379,6 +379,22 @@ function injectStaticSnippets(htmlText, nonce) {
   return out;
 }
 
+// Cache-busting: HTML references /css/styles.css?v=<deploy> and
+// /js/*.js?v=<deploy>, so each deploy's assets are a fresh edge-cache
+// entry (the default cache key includes the query string) and no manual
+// purge is needed after a push. CI passes --var ASSET_VERSION:$GITHUB_SHA;
+// local dev falls back to "dev".
+function assetVersion(env) {
+  return typeof env?.ASSET_VERSION === "string" && env.ASSET_VERSION ? env.ASSET_VERSION : "dev";
+}
+
+function versionAssetUrls(htmlText, version) {
+  return htmlText.replace(
+    /(href|src)="(?:\/?)(css\/styles\.css|js\/main\.js|js\/markdown\.js)"/g,
+    (m, attr, path) => `${attr}="/${path}?v=${version}"`
+  );
+}
+
 function withSecurityHeaders(res, nonce) {
   const headers = new Headers(res.headers);
   headers.set("content-security-policy", buildCSP(nonce));
@@ -799,7 +815,7 @@ function formatPostDate(iso) {
 // Pages
 // ---------------------------------------------------------------------------
 
-const PAGE_SHELL = (title, body, nonce) => `<!doctype html>
+const PAGE_SHELL = (title, body, nonce, env) => versionAssetUrls(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -813,9 +829,9 @@ const PAGE_SHELL = (title, body, nonce) => `<!doctype html>
 <body>
 ${body}
 </body>
-</html>`;
+</html>`, assetVersion(env));
 
-function loginPage(error, nonce) {
+function loginPage(error, nonce, env) {
   return html(
     PAGE_SHELL(
       "skyjrat — sign in",
@@ -856,7 +872,8 @@ function loginPage(error, nonce) {
       .catch(function () { err.textContent = "network error"; btn.disabled = false; });
   });
 </script>`,
-      nonce
+      nonce,
+      env
     )
   );
 }
@@ -1136,17 +1153,17 @@ async function getProject(env, slug) {
   ).bind(slug).first();
 }
 
-function adminShell(title, body, nonce, active) {
+function adminShell(title, body, nonce, active, env) {
   return html(PAGE_SHELL(title, `${adminHeader(nonce, active)}
 <main id="main" class="admin-page">
   <section class="section"><div class="container">
 ${body}
   </div></section>
 </main>
-${THEME_TOGGLE_SCRIPT(nonce)}`, nonce));
+${THEME_TOGGLE_SCRIPT(nonce)}`, nonce, env));
 }
 
-function projectsListPage(rows, nonce) {
+function projectsListPage(rows, nonce, env) {
   const items = rows.length
     ? rows.map((pr) => `<li class="admin-row">
       <div class="admin-row-main">
@@ -1167,10 +1184,10 @@ function projectsListPage(rows, nonce) {
     </div>
     <ul class="admin-list">${items}</ul>
     <p><a href="/admin">← admin hub</a></p>
-    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/projects");
+    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/projects", env);
 }
 
-function projectFormPage({ mode, fields, errors }, nonce) {
+function projectFormPage({ mode, fields, errors }, nonce, env) {
   const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
   const input = (name, value, attrs = "") => `<input type="text" id="project-${name}" name="${name}" value="${escapeHtml(value ?? "")}" ${attrs} />`;
   const f = (label, control, hint, controlId) => `<div class="field"><label${controlId ? ` for="${controlId}"` : ""}>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
@@ -1214,25 +1231,25 @@ async function handleProjects(req, url, env, nonce) {
   const slugMatch = p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(edit|delete)$/);
   const editMatch = p.match(/^\/admin\/projects\/([A-Za-z0-9][A-Za-z0-9_-]*)\/edit$/);
   if (p === "/admin/projects" && req.method === "GET") {
-    return projectsListPage(await listProjects(env), nonce);
+    return projectsListPage(await listProjects(env), nonce, env);
   }
   if (p === "/admin/projects/new" && req.method === "GET") {
-    return projectFormPage({ mode: "new", fields: { title: "", slug: "", blurb: "", tags: "", url: "", sort_order: "0", visible: true } }, nonce);
+    return projectFormPage({ mode: "new", fields: { title: "", slug: "", blurb: "", tags: "", url: "", sort_order: "0", visible: true } }, nonce, env);
   }
   if (p === "/admin/projects" && req.method === "POST") {
     const data = await readProjectForm(req);
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validateProject(data, { isNew: true });
-    if (!checked.ok) return projectFormPage({ mode: "new", fields: checked.fields, errors: checked.errors }, nonce);
+    if (!checked.ok) return projectFormPage({ mode: "new", fields: checked.fields, errors: checked.errors }, nonce, env);
     if (await getProject(env, checked.value.slug)) {
-      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`A project with slug "${checked.value.slug}" already exists.`] }, nonce);
+      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`A project with slug "${checked.value.slug}" already exists.`] }, nonce, env);
     }
     const now = Date.now();
     try {
       await env.DB.prepare("INSERT INTO projects (slug, title, blurb, tags, url, sort_order, visible, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(checked.value.slug, checked.value.title, checked.value.blurb, checked.value.tags, checked.value.url, checked.value.sort_order, checked.value.visible ? 1 : 0, now).run();
     } catch {
-      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`Could not create project "${checked.value.slug}" — it may already exist.`] }, nonce);
+      return projectFormPage({ mode: "new", fields: checked.fields, errors: [`Could not create project "${checked.value.slug}" — it may already exist.`] }, nonce, env);
     }
     homeCache = null;
     return redirectToProjects(req);
@@ -1240,7 +1257,7 @@ async function handleProjects(req, url, env, nonce) {
   if (editMatch && req.method === "GET") {
     const project = await getProject(env, editMatch[1]);
     if (!project) return new Response("Not found", { status: 404 });
-    return projectFormPage({ mode: "edit", fields: { title: project.title, slug: project.slug, blurb: project.blurb, tags: project.tags, url: project.url, sort_order: String(project.sort_order), visible: !!project.visible } }, nonce);
+    return projectFormPage({ mode: "edit", fields: { title: project.title, slug: project.slug, blurb: project.blurb, tags: project.tags, url: project.url, sort_order: String(project.sort_order), visible: !!project.visible } }, nonce, env);
   }
   if (slugMatch && req.method === "POST" && slugMatch[2] === "delete") {
     await env.DB.prepare("DELETE FROM projects WHERE slug = ?").bind(slugMatch[1]).run();
@@ -1254,7 +1271,7 @@ async function handleProjects(req, url, env, nonce) {
     const data = await readProjectForm(req);
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validateProject({ ...data, slug }, { isNew: false });
-    if (!checked.ok) return projectFormPage({ mode: "edit", fields: { ...checked.fields, slug }, errors: checked.errors }, nonce);
+    if (!checked.ok) return projectFormPage({ mode: "edit", fields: { ...checked.fields, slug }, errors: checked.errors }, nonce, env);
     await env.DB.prepare("UPDATE projects SET title = ?, blurb = ?, tags = ?, url = ?, sort_order = ?, visible = ?, updated_at = ? WHERE slug = ?")
       .bind(checked.value.title, checked.value.blurb, checked.value.tags, checked.value.url, checked.value.sort_order, checked.value.visible ? 1 : 0, Date.now(), slug).run();
     homeCache = null;
@@ -1531,7 +1548,7 @@ async function getPostAdmin(env, slug) {
   ).bind(slug).first();
 }
 
-function postsListPage(rows, nonce) {
+function postsListPage(rows, nonce, env) {
   const items = rows.length
     ? rows.map((po) => `<li class="admin-row">
       <div class="admin-row-main">
@@ -1553,10 +1570,10 @@ function postsListPage(rows, nonce) {
     </div>
     <ul class="admin-list">${items}</ul>
     <p><a href="/admin">← admin hub</a></p>
-    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/posts");
+    ${rows.length ? `<script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>` : ""}`, nonce, "/admin/posts", env);
 }
 
-function postFormPage({ mode, fields, errors, slugLocked }, nonce) {
+function postFormPage({ mode, fields, errors, slugLocked }, nonce, env) {
   const errHtml = errors?.length ? `<ul class="form-errors" role="alert">${errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>` : "";
   const f = (label, control, hint, controlId) => `<div class="field"><label${controlId ? ` for="${controlId}"` : ""}>${label}</label>${control}${hint ? `<p class="field-hint">${hint}</p>` : ""}</div>`;
   return adminShell(
@@ -1757,7 +1774,7 @@ async function previewPostPage(post, nonce, note, backHref, backLabel, env) {
   // but a preview is an admin view — recording it would pollute the
   // /404 bucket (normalizeTrackPath collapses /admin/... to /404).
   const dims = await imageDimensionsForBody(env, post.body);
-  const page = postPage(post, null, null, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body))
+  const page = postPage(post, null, null, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body), env)
     .replace(TRACK_SCRIPT(nonce), "");
   const withMeta = page.replace("</head>", '  <meta name="robots" content="noindex, nofollow" />\n</head>');
   const withBanner = withMeta.replace("<body>", `<body>\n  <div class="preview-banner" role="status">${escapeHtml(note)} <a class="preview-back" href="${escapeHtml(backHref)}">${escapeHtml(backLabel)}</a></div>`);
@@ -1773,26 +1790,26 @@ async function handlePosts(req, url, env, nonce) {
   const deleteMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/delete$/);
   const previewMatch = p.match(/^\/admin\/posts\/([A-Za-z0-9][A-Za-z0-9_-]*)\/preview$/);
   if (p === "/admin/posts" && req.method === "GET") {
-    return postsListPage(await listPostsAdmin(env), nonce);
+    return postsListPage(await listPostsAdmin(env), nonce, env);
   }
   if (p === "/admin/posts/new" && req.method === "GET") {
-    return postFormPage({ mode: "new", slugLocked: false, fields: { title: "", slug: "", date: new Date().toISOString().slice(0, 10), excerpt: "", tags: "", body: "", status: "draft" } }, nonce);
+    return postFormPage({ mode: "new", slugLocked: false, fields: { title: "", slug: "", date: new Date().toISOString().slice(0, 10), excerpt: "", tags: "", body: "", status: "draft" } }, nonce, env);
   }
   if (p === "/admin/posts" && req.method === "POST") {
     const data = await readPostForm(req);
     if (!data) return new Response("Bad request", { status: 400 });
     const checked = validatePost(data, { isNew: true });
-    if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce);
+    if (!checked.ok) return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: checked.errors }, nonce, env);
     if (data.action === "preview") return await previewPostPage(checked.value, nonce, "Unsaved preview — nothing has been saved yet.", "/admin/posts/new", "← Back to the form", env);
     if (await getPostAdmin(env, checked.value.slug)) {
-      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
+      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce, env);
     }
     const now = Date.now();
     try {
       await env.DB.prepare("INSERT INTO posts (slug, title, excerpt, date, body, status, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, now, now, checked.value.tags).run();
     } catch {
-      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`Could not create post "${checked.value.slug}" — it may already exist.`] }, nonce);
+      return postFormPage({ mode: "new", slugLocked: false, fields: checked.fields, errors: [`Could not create post "${checked.value.slug}" — it may already exist.`] }, nonce, env);
     }
     homeCache = null;
     return redirectToPosts(req);
@@ -1800,7 +1817,7 @@ async function handlePosts(req, url, env, nonce) {
   if (editMatch && req.method === "GET") {
     const post = await getPostAdmin(env, editMatch[1]);
     if (!post) return new Response("Not found", { status: 404 });
-    return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, tags: post.tags || "", body: post.body, status: post.status } }, nonce);
+    return postFormPage({ mode: "edit", slugLocked: post.status === "published", fields: { title: post.title, slug: post.slug, date: post.date, excerpt: post.excerpt, tags: post.tags || "", body: post.body, status: post.status } }, nonce, env);
   }
   if (previewMatch && req.method === "GET") {
     const post = await getPostAdmin(env, previewMatch[1]);
@@ -1822,11 +1839,11 @@ async function handlePosts(req, url, env, nonce) {
     const locked = existing.status === "published";
     const checked = validatePost({ ...data, slug: locked ? existing.slug : data.slug }, { isNew: false });
     if (!checked.ok) {
-      return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce);
+      return postFormPage({ mode: "edit", slugLocked: locked, fields: { ...checked.fields, slug: locked ? existing.slug : checked.fields.slug }, errors: checked.errors }, nonce, env);
     }
     if (data.action === "preview") return await previewPostPage({ ...checked.value, slug: locked ? existing.slug : checked.value.slug }, nonce, "Unsaved preview — nothing has been saved yet.", `/admin/posts/${encodeURIComponent(slug)}/edit`, "← Back to edit", env);
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
-      return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce);
+      return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce, env);
     }
     await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ?, tags = ? WHERE slug = ?")
       .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), checked.value.tags, slug).run();
@@ -1842,8 +1859,8 @@ async function handlePosts(req, url, env, nonce) {
 // Public content rendering
 // ---------------------------------------------------------------------------
 
-function stampedResponse(htmlText, nonce) {
-  return new Response(injectNonce(injectStaticSnippets(htmlText, nonce), nonce), {
+function stampedResponse(htmlText, nonce, env) {
+  return new Response(versionAssetUrls(injectNonce(injectStaticSnippets(htmlText, nonce), nonce), assetVersion(env)), {
     status: 200,
     headers: { "content-type": "text/html; charset=utf-8" },
   });
@@ -1858,7 +1875,7 @@ async function fetchStaticShell(env, pathname) {
 async function serve404(req, env, nonce) {
   if (!env.ASSETS) return new Response("internal error (assets binding missing)", { status: 500 });
   const res = await env.ASSETS.fetch(new Request(new URL("/404.html", req.url), { method: "GET" }));
-  const stamped = injectNonce(injectStaticSnippets(await res.text(), nonce), nonce);
+  const stamped = versionAssetUrls(injectNonce(injectStaticSnippets(await res.text(), nonce), nonce), assetVersion(env));
   return new Response(stamped, {
     status: 404,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -1944,10 +1961,10 @@ async function handleHome(req, env, nonce) {
       .replace("<!--TAGFILTER-->", renderTagFilter(postsRes.results))
       .replace("<!--POSTS-->", renderPostList(postsRes.results));
     homeCache = { html: rendered, at: Date.now() };
-    return stampedResponse(rendered, nonce);
+    return stampedResponse(rendered, nonce, env);
   } catch (err) {
     console.error("home render failed:", err);
-    if (homeCache) return stampedResponse(homeCache.html, nonce); // stale beats 503
+    if (homeCache) return stampedResponse(homeCache.html, nonce, env); // stale beats 503
     return new Response("temporarily unavailable", { status: 503 });
   }
 }
@@ -1966,7 +1983,7 @@ function renderPostNav(prev, next) {
   );
 }
 
-function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
+function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage, env) {
   const desc = post.excerpt || post.title;
   const og = ogImage || "https://skyjrat.com/og-image.png";
   const tags = parseTags(post.tags);
@@ -1982,7 +1999,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
     publisher: { "@type": "Organization", name: "skyjrat" },
     ...(tags.length ? { keywords: tags.join(", ") } : {}),
   }).replace(/<\//g, "<\\/");
-  return `<!doctype html>
+  return versionAssetUrls(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -2059,7 +2076,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage) {
   </footer>
   ${TRACK_SCRIPT(nonce)}
 </body>
-</html>`;
+</html>`, assetVersion(env));
 }
 
 async function handlePost(req, env, nonce) {
@@ -2103,7 +2120,7 @@ async function handlePost(req, env, nonce) {
     const next = idx >= 0 && idx < listRes.results.length - 1 ? listRes.results[idx + 1] : null;
     postCache.set(slug, { post, prev, next });
     const dims = await imageDimensionsForBody(env, post.body);
-    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body)), nonce), {
+    return new Response(injectNonce(postPage(post, prev, next, nonce, renderMarkdown(post.body, dims), readingMinutes(post.body), firstPostImage(post.body), env), nonce), {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },
     });
@@ -2112,7 +2129,7 @@ async function handlePost(req, env, nonce) {
     const cached = postCache.get(slug);
     if (cached) {
       const dims = await imageDimensionsForBody(env, cached.post.body);
-      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body, dims), readingMinutes(cached.post.body), firstPostImage(cached.post.body)), nonce), {
+      return new Response(injectNonce(postPage(cached.post, cached.prev, cached.next, nonce, renderMarkdown(cached.post.body, dims), readingMinutes(cached.post.body), firstPostImage(cached.post.body), env), nonce), {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -2252,7 +2269,7 @@ async function adminHub(env, nonce) {
       ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", viewsRes?.n ?? 0, "views all-time")}
       ${card("/admin/projects", "Projects", "The project cards on the home page — create, edit, hide, reorder and delete.", projectsRes?.n ?? 0, "projects")}
       ${card("/admin/posts", "Writing", "Posts in Markdown. Drafts stay private until you publish them.", (publishedRes?.n ?? 0) + (draftRes?.n ?? 0), `posts · ${publishedRes?.n ?? 0} published, ${draftRes?.n ?? 0} drafts`)}
-    </div>`, nonce, "/admin");
+    </div>`, nonce, "/admin", env);
 }
 
 // ---------------------------------------------------------------------------
@@ -2391,8 +2408,16 @@ export default {
         // injectStaticSnippets() / injectNonce()).
         res = await env.ASSETS.fetch(req);
         const type = res.headers.get("content-type") || "";
+        // Versioned asset URLs are immutable by construction (the ?v=
+        // query carries the deploy SHA), so cache them aggressively.
+        // Unversioned requests keep whatever headers the assets
+        // platform sends, so nothing depends on this alone.
+        if ((type.includes("text/css") || type.includes("javascript")) && url.searchParams.has("v")) {
+          res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+          res.headers.set("cache-control", "public, max-age=31536000, immutable");
+        }
         if (req.method === "GET" && type.includes("text/html")) {
-          const stamped = injectNonce(injectStaticSnippets(await res.text(), nonce), nonce);
+          const stamped = versionAssetUrls(injectNonce(injectStaticSnippets(await res.text(), nonce), nonce), assetVersion(env));
           res = new Response(stamped, {
             status: res.status,
             statusText: res.statusText,
@@ -2416,6 +2441,7 @@ export default {
 // above remains the Worker's fetch handler; these are pure helpers plus
 // the session functions exercised against a fake D1.
 export {
+  assetVersion,
   base64url,
   base64urlToBytes,
   bucketReferrer,
@@ -2448,4 +2474,5 @@ export {
   normalizeTrackPath,
   trackAllowed,
   verifyPassword,
+  versionAssetUrls,
 };

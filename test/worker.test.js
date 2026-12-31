@@ -8,6 +8,7 @@ import worker from "../src/worker.js";
 import assert from "node:assert/strict";
 import { createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import {
+  assetVersion,
   base64url,
   base64urlToBytes,
   bucketReferrer,
@@ -40,6 +41,7 @@ import {
   parseImageDimensions,
   slugify,
   verifyPassword,
+  versionAssetUrls,
 } from "../src/worker.js";
 import { renderMarkdown as renderMarkdownAsset } from "../src/assets/js/markdown.js";
 
@@ -180,6 +182,22 @@ test("buildSeries fills zero days and preserves recorded counts", () => {
   assert.equal(series[2].d, todayKey());
   assert.equal(series[2].n, 5);
   assert.equal(series[0].n, 0);
+});
+
+test("versionAssetUrls stamps ?v= on CSS/JS only and normalises to root-relative", () => {
+  assert.equal(
+    versionAssetUrls('<link rel="stylesheet" href="css/styles.css" /><script src="js/main.js" defer></script>', "abc123"),
+    '<link rel="stylesheet" href="/css/styles.css?v=abc123" /><script src="/js/main.js?v=abc123" defer></script>'
+  );
+  assert.equal(
+    versionAssetUrls('<link rel="stylesheet" href="/css/styles.css" /><script type="module" src="/js/markdown.js"></script>', "v9"),
+    '<link rel="stylesheet" href="/css/styles.css?v=v9" /><script type="module" src="/js/markdown.js?v=v9"></script>'
+  );
+  // Everything else is left alone.
+  assert.equal(versionAssetUrls('<img src="/images/abc.png" /> <a href="/feed.xml">RSS</a>', "x"), '<img src="/images/abc.png" /> <a href="/feed.xml">RSS</a>');
+  assert.equal(assetVersion({ ASSET_VERSION: "deadbeef" }), "deadbeef");
+  assert.equal(assetVersion({}), "dev");
+  assert.equal(assetVersion({ ASSET_VERSION: "" }), "dev");
 });
 
 test("buildHourlySeries fills 24 hourly buckets and preserves counts", () => {
@@ -543,7 +561,25 @@ test("GET / stamps inline scripts with the CSP nonce and leaves src scripts alon
   assert.match(body, /<script id="track-pixel" nonce="[^"]+">/);
   assert.match(body, /localStorage\.getItem\("theme"\)/);
   assert.match(body, /fetch\("\/track"/);
-  assert.match(body, /<script src="\/js\/main.js" defer><\/script>/);
+  assert.match(body, /<script src="\/js\/main\.js\?v=dev" defer><\/script>/);
+});
+
+test("rendered pages stamp asset URLs with ?v= and versioned assets are immutable", async () => {
+  const { env } = makeEnv();
+  // No ASSET_VERSION in the test env, so the "dev" fallback applies.
+  const home = await (await call(env, "/")).text();
+  assert.match(home, /href="\/css\/styles\.css\?v=dev"/);
+  assert.match(home, /src="\/js\/main\.js\?v=dev"/);
+  const post = await (await call(env, "/posts/hello")).text();
+  assert.match(post, /href="\/css\/styles\.css\?v=dev"/);
+  // (The fake 404 fixture has no asset links; the real 404.html is
+  // versioned through the same static-HTML branch as the home page.)
+  const login = await (await call(env, "/admin/login")).text();
+  assert.match(login, /href="\/css\/styles\.css\?v=dev"/);
+  const versioned = await call(env, "/css/styles.css?v=abc123");
+  assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  const plain = await call(env, "/css/styles.css");
+  assert.notEqual(plain.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
 
 test("non-HTML assets pass through with security headers", async () => {

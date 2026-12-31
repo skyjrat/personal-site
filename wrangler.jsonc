@@ -2,6 +2,11 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "personal-site",
   "main": "src/worker.js",
+  // Cache-busting version for /css and /js asset URLs (see
+  // assetVersion() in src/worker.js). CI overrides this with the commit
+  // SHA on every deploy; "dev" is only a fallback for a bare local
+  // `wrangler deploy` — do not rely on it in production.
+  "vars": { "ASSET_VERSION": "dev" },
   "compatibility_date": "2026-12-19",
   "assets": {
     "directory": "./src/assets",
