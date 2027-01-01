@@ -1846,6 +1846,8 @@ test("/admin/logins requires auth and lists attempts with IP and location", asyn
   assert.match(page, />failed</);
   assert.match(page, />success</);
   assert.match(page, /session [A-Za-z0-9_-]{8}…/); // the live session is listed
+  assert.match(page, /<a class="mono" href="https:\/\/ipinfo\.io\/198\.51\.100\.23" target="_blank" rel="noopener noreferrer">198\.51\.100\.23<\/a>/);
+  assert.match(page, /<a class="mono" href="https:\/\/ipinfo\.io\/203\.0\.113\.7" target="_blank" rel="noopener noreferrer">203\.0\.113\.7<\/a>/); // session row too
 });
 
 test("blocking an IP rejects its logins with 403 until unblocked", async () => {

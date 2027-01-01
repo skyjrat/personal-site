@@ -2443,12 +2443,18 @@ function loginsPage(data, nonce, env, error) {
     `<form method="post" action="/admin/logins/unblock" class="inline-form"><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><button class="btn btn-ghost" type="submit">Unblock</button></form>`;
   const revokeIpForm = (ip) =>
     `<form method="post" action="/admin/logins/revoke-ip" class="inline-form js-confirm" data-confirm="Revoke all sessions for ${escapeHtml(ip)}?"><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><button class="btn btn-ghost" type="submit">Revoke sessions</button></form>`;
+  // IPs link out to IPinfo for a lookup in a new tab (only when the
+  // value is a well-formed IP; anything else stays plain text).
+  const ipLink = (ip) =>
+    isValidIp(ip)
+      ? `<a class="mono" href="https://ipinfo.io/${escapeHtml(ip)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ip)}</a>`
+      : `<strong class="mono">${escapeHtml(ip)}</strong>`;
 
   const eventRows = data.events.length
     ? data.events
         .map((e) => `<li class="admin-row">
       <div class="admin-row-main">
-        <strong class="mono">${escapeHtml(e.ip)}</strong>
+        ${ipLink(e.ip)}
         <span class="muted">${escapeHtml(locationLabel(e.country, e.city))}</span>
         <span class="muted">${escapeHtml(fmtTs(e.ts))}</span>
         <span class="status-badge status-${e.success ? "published" : "draft"}">${e.success ? "success" : "failed"}</span>
@@ -2464,7 +2470,7 @@ function loginsPage(data, nonce, env, error) {
     ? data.sessions
         .map((s) => `<li class="admin-row">
       <div class="admin-row-main">
-        <strong class="mono">${escapeHtml(s.ip || "unknown")}</strong>
+        ${s.ip ? ipLink(s.ip) : `<strong class="mono">unknown</strong>`}
         <span class="muted">session ${escapeHtml(String(s.token).slice(0, 8))}…</span>
         <span class="muted">created ${escapeHtml(fmtTs(s.created_at))} · expires ${escapeHtml(fmtTs(s.expires_at))}</span>
       </div>
@@ -2480,7 +2486,7 @@ function loginsPage(data, nonce, env, error) {
     ? data.blocked
         .map((b) => `<li class="admin-row">
       <div class="admin-row-main">
-        <strong class="mono">${escapeHtml(b.ip)}</strong>
+        ${ipLink(b.ip)}
         <span class="muted">blocked ${escapeHtml(fmtTs(b.created_at))}</span>
       </div>
       <div class="admin-row-actions">${unblockForm(b.ip)}</div>
