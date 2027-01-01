@@ -32,9 +32,10 @@ jobs:
 
       - run: npm ci
 
-      # A failing test blocks the deploy — steps run in order and the
-      # deploy step is skipped on failure.
-      - run: npm test
+      # Syntax-checks (Worker, main.js, markdown.js) + tests; a failure
+      # blocks the deploy — steps run in order and the deploy step is
+      # skipped on failure.
+      - run: npm run check
 
       # Via `npm run deploy` (not bare `wrangler deploy`) so the
       # `predeploy` .DS_Store cleanup runs in CI too.

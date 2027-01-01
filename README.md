@@ -123,7 +123,7 @@ npx wrangler r2 bucket list   # verify it appears
 
 ## Checking before you push
 
-`npm run check` syntax-checks the Worker and the shared renderer (`node --check`) and then runs the full test suite in [`test/worker.test.js`](test/worker.test.js) — including tests that parse the inline scripts of generated pages and validate `wrangler.jsonc`. CI runs `npm test` (and blocks the deploy on failure); the git pre-push hook runs the full `npm run check` automatically — enable it once per clone with `git config core.hooksPath .githooks`.
+`npm run check` syntax-checks the Worker, `main.js`, and the shared renderer (`node --check`) and then runs the full test suite in [`test/worker.test.js`](test/worker.test.js) — including tests that parse the inline scripts of generated pages and validate `wrangler.jsonc`. CI runs `npm run check` (and blocks the deploy on failure); the git pre-push hook runs the full `npm run check` automatically — enable it once per clone with `git config core.hooksPath .githooks`.
 
 ## How it works
 

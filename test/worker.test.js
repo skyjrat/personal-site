@@ -582,6 +582,54 @@ test("rendered pages stamp asset URLs with ?v= and versioned assets are immutabl
   assert.notEqual(plain.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
 
+test("login and traffic pages stamp asset URLs with ASSET_VERSION, not the dev fallback", async () => {
+  const { env } = makeEnv();
+  env.ASSET_VERSION = "deadbeef";
+  const login = await (await call(env, "/admin/login")).text();
+  assert.match(login, /href="\/css\/styles\.css\?v=deadbeef"/);
+  assert.doesNotMatch(login, /styles\.css\?v=dev/);
+  const cookie = await loginAs(env);
+  const traffic = await (await call(env, "/admin/traffic", { headers: { cookie } })).text();
+  assert.match(traffic, /href="\/css\/styles\.css\?v=deadbeef"/);
+  assert.doesNotMatch(traffic, /styles\.css\?v=dev/);
+});
+
+test("home page renders $& and $$ literally in content instead of as replacement patterns", async () => {
+  const { env, db } = makeEnv();
+  await call(env, "/"); // seed
+  db.projects.set("dollar", { slug: "dollar", title: "Dollar $& Post", blurb: "Costs $& and $$ more.", tags: "", url: "https://example.com", sort_order: 1, visible: 1, updated_at: 0 });
+  const home = await (await call(env, "/")).text();
+  assert.match(home, /Dollar \$&amp; Post/);
+  assert.match(home, /Costs \$&amp; and \$\$ more\./);
+  assert.doesNotMatch(home, /<!--PROJECTS-->/);
+});
+
+test("post slug rename that loses a PK race re-renders the form instead of 500ing", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const created = await call(env, "/admin/posts", postForm({
+    title: "Race Post", slug: "", date: "2026-12-20", excerpt: "", body: "Body.", status: "draft",
+  }, cookie));
+  assert.equal(created.status, 303);
+  // Simulate D1 rejecting the UPDATE (another request took the slug first).
+  const origPrepare = db.prepare.bind(db);
+  let armed = true;
+  db.prepare = (sql) => {
+    if (armed && sql.startsWith("UPDATE posts SET slug")) {
+      armed = false;
+      throw new Error("UNIQUE constraint failed: posts.slug");
+    }
+    return origPrepare(sql);
+  };
+  const renamed = await call(env, "/admin/posts/race-post", postForm({
+    title: "Race Post", slug: "raced-slug", date: "2026-12-20", excerpt: "", body: "Body.", status: "draft",
+  }, cookie));
+  assert.equal(renamed.status, 200);
+  assert.match(await renamed.text(), /already exists/);
+  assert.equal(db.posts.has("race-post"), true);
+  assert.equal(db.posts.has("raced-slug"), false);
+});
+
 test("non-HTML assets pass through with security headers", async () => {
   const { env } = makeEnv();
   const res = await call(env, "/css/styles.css");

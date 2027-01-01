@@ -931,7 +931,7 @@ const THEME_TOGGLE_SCRIPT = (nonce) => `<script nonce="${nonce}">
   }
 </script>`;
 
-function adminPage(s, nonce) {
+function adminPage(s, nonce, env) {
   const hourly = s.rangeDays === 1;
   const series = hourly ? buildHourlySeries(s.daily) : buildSeries(s.daily, s.rangeDays);
   const maxDay = Math.max(1, ...series.map((d) => d.n));
@@ -1079,7 +1079,8 @@ function adminPage(s, nonce) {
   });
 </script>
 ${THEME_TOGGLE_SCRIPT(nonce)}`,
-      nonce
+      nonce,
+      env
     )
   );
 }
@@ -1845,8 +1846,17 @@ async function handlePosts(req, url, env, nonce) {
     if (!locked && checked.value.slug !== slug && (await getPostAdmin(env, checked.value.slug))) {
       return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce, env);
     }
-    await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ?, tags = ? WHERE slug = ?")
-      .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), checked.value.tags, slug).run();
+    try {
+      await env.DB.prepare("UPDATE posts SET slug = ?, title = ?, excerpt = ?, date = ?, body = ?, status = ?, updated_at = ?, tags = ? WHERE slug = ?")
+        .bind(checked.value.slug, checked.value.title, checked.value.excerpt, checked.value.date, checked.value.body, checked.value.status, Date.now(), checked.value.tags, slug).run();
+    } catch (err) {
+      // PK race: the pre-check above passed, but another request took
+      // this slug first. Re-render with the same error instead of a 500.
+      // A locked (published) slug cannot collide, so anything else is
+      // a genuine failure — let it surface.
+      if (locked) throw err;
+      return postFormPage({ mode: "edit", slugLocked: false, fields: checked.fields, errors: [`A post with slug "${checked.value.slug}" already exists.`] }, nonce, env);
+    }
     homeCache = null;
     postCache.delete(slug);
     postCache.delete(checked.value.slug);
@@ -1956,10 +1966,13 @@ async function handleHome(req, env, nonce) {
       env.DB.prepare("SELECT slug, title, excerpt, date, body, tags FROM posts WHERE status = 'published' ORDER BY date DESC, slug ASC").all(),
     ]);
     const shell = await fetchStaticShell(env, "/");
+    // Function replacers, not strings: a blurb/title/excerpt containing
+    // `$&` or `$$` would otherwise be read as a replacement pattern
+    // (inserting the placeholder text or dropping a `$`).
     const rendered = shell
-      .replace("<!--PROJECTS-->", renderProjects(projectsRes.results))
-      .replace("<!--TAGFILTER-->", renderTagFilter(postsRes.results))
-      .replace("<!--POSTS-->", renderPostList(postsRes.results));
+      .replace("<!--PROJECTS-->", () => renderProjects(projectsRes.results))
+      .replace("<!--TAGFILTER-->", () => renderTagFilter(postsRes.results))
+      .replace("<!--POSTS-->", () => renderPostList(postsRes.results));
     homeCache = { html: rendered, at: Date.now() };
     return stampedResponse(rendered, nonce, env);
   } catch (err) {
@@ -2289,7 +2302,7 @@ async function handleAdmin(req, url, env, nonce) {
   // after the first successful seed).
   await ensureSeed(env.DB);
 
-  if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce);
+  if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce, env);
   if (p === "/admin/login" && req.method === "HEAD") {
     // Headers-only, as HEAD promises; the body would be dropped anyway.
     return new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -2326,7 +2339,7 @@ async function handleAdmin(req, url, env, nonce) {
   }
   if (p === "/admin/traffic") {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
-    return adminPage(stats, nonce);
+    return adminPage(stats, nonce, env);
   }
   if (p === "/admin/projects" || p.startsWith("/admin/projects/")) {
     return await handleProjects(req, url, env, nonce);
