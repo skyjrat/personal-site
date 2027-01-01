@@ -372,6 +372,7 @@ class RouterDB {
           const row = db.projects.get(a[7]);
           if (row) Object.assign(row, { title: a[0], blurb: a[1], tags: a[2], url: a[3], sort_order: a[4], visible: a[5], updated_at: a[6] });
         } else if (sql.startsWith("DELETE FROM projects WHERE slug")) db.projects.delete(a[0]);
+        else if (sql === "DELETE FROM sessions") db.sessions.clear();
         else if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2], ip: a[3] || "" });
         else if (sql.startsWith("DELETE FROM sessions WHERE expires_at")) {
           for (const [k, v] of db.sessions) if (v.expires_at < a[0]) db.sessions.delete(k);
@@ -1922,6 +1923,26 @@ test("scheduled prune deletes only rows past their retention period", async () =
   assert.equal(db.contactAttempts.length, 1);
   assert.equal(db.sessions.has("expired"), false);
   assert.equal(db.sessions.has("live"), true);
+});
+
+test("Revoke all sessions button clears every session, including the admin's own", async () => {
+  const { env, db } = makeEnv();
+  const loginWithIp = async (ip) => {
+    const res = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, { "CF-Connecting-IP": ip }));
+    return (res.headers.get("set-cookie") || "").split(";")[0];
+  };
+  const adminCookie = await loginWithIp("203.0.113.7");
+  const otherCookie = await loginWithIp("203.0.113.8");
+  const page = await (await call(env, "/admin/logins", { headers: { cookie: adminCookie } })).text();
+  assert.match(page, /action="\/admin\/logins\/revoke-all"/);
+  assert.match(page, />Revoke all sessions<\/button>/);
+  assert.match(page, /action="\/admin\/logins\/revoke-ip"/); // per-IP revoke now on session rows too
+  const res = await call(env, "/admin/logins/revoke-all", postForm({}, adminCookie));
+  assert.equal(res.status, 303);
+  assert.match(res.headers.get("location") || "", /\/admin\/login$/);
+  assert.equal(db.sessions.size, 0);
+  assert.equal((await call(env, "/admin", { headers: { cookie: adminCookie } })).status, 302);
+  assert.equal((await call(env, "/admin", { headers: { cookie: otherCookie } })).status, 302);
 });
 
 test("admin gating: trailing slash, unknown paths, traffic gate, and image GET", async () => {

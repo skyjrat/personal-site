@@ -2470,7 +2470,7 @@ function loginsPage(data, nonce, env, error) {
       </div>
       <div class="admin-row-actions">
         <form method="post" action="/admin/logins/revoke-session" class="inline-form js-confirm" data-confirm="Revoke this session?"><input type="hidden" name="token" value="${escapeHtml(s.token)}" /><button class="btn btn-ghost" type="submit">Revoke</button></form>
-        ${s.ip && !blockedIps.has(s.ip) ? blockForm(s.ip) : ""}
+        ${s.ip && !blockedIps.has(s.ip) ? revokeIpForm(s.ip) + blockForm(s.ip) : ""}
       </div>
     </li>`)
         .join("")
@@ -2495,7 +2495,10 @@ function loginsPage(data, nonce, env, error) {
     ${errHtml}
     <h2 class="section-title">Recent attempts</h2>
     <ul class="admin-list">${eventRows}</ul>
-    <h2 class="section-title">Active sessions</h2>
+    <div class="section-head">
+      <h2 class="section-title">Active sessions</h2>
+      ${data.sessions.length ? `<form method="post" action="/admin/logins/revoke-all" class="inline-form js-confirm" data-confirm="Revoke ALL sessions, including your own? You will be signed out."><button class="btn btn-ghost" type="submit">Revoke all sessions</button></form>` : ""}
+    </div>
     <ul class="admin-list">${sessionRows}</ul>
     <h2 class="section-title">Blocked IPs</h2>
     <ul class="admin-list">${blockedRows}</ul>
@@ -2543,6 +2546,12 @@ async function handleLogins(req, url, env, nonce, currentToken) {
     }
     await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
     return token === currentToken ? redirectToLogin(req) : redirectToLogins(req);
+  }
+  if (p === "/admin/logins/revoke-all" && req.method === "POST") {
+    // Every session, including the admin's own — they will be signed
+    // out too, hence the redirect to the login page.
+    await env.DB.prepare("DELETE FROM sessions").run();
+    return redirectToLogin(req);
   }
   if (p === "/admin/logins/revoke-ip" && req.method === "POST") {
     const ip = await readFormValue(req, "ip");
