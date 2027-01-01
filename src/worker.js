@@ -1171,8 +1171,8 @@ function adminPage(s, nonce, env) {
       <div class="card-grid stat-grid">
         <article class="card stat"><span class="stat-num">${s.total}</span><span class="stat-label">views · ${escapeHtml(rangeLabel)}</span></article>
         <article class="card stat"><span class="stat-num">${s.distinct}</span><span class="stat-label">pages viewed · ${escapeHtml(rangeLabel)}</span></article>
-        <article class="card stat"><span class="stat-num">${s.allTime.n}</span><span class="stat-label">views all-time</span></article>
-        <article class="card stat"><span class="stat-num stat-date">${s.allTime.first ? escapeHtml(fmtDay(s.allTime.first)) : "—"}</span><span class="stat-label">first view</span></article>
+        <article class="card stat"><span class="stat-num">${s.allTime.n}</span><span class="stat-label">views · last 12 months</span></article>
+        <article class="card stat"><span class="stat-num stat-date">${s.allTime.first ? escapeHtml(fmtDay(s.allTime.first)) : "—"}</span><span class="stat-label">first retained view</span></article>
       </div>
       ${chart}
     </div>
@@ -2220,6 +2220,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage, env) {
       <nav class="footer-links" aria-label="Footer">
         <a href="/admin">admin</a>
         <a href="/feed.xml">RSS</a>
+        <a href="/privacy">Privacy</a>
         <a href="/#writing">All writing →</a>
       </nav>
     </div>
@@ -2330,7 +2331,8 @@ async function handleSitemap(req, env) {
     const posts = res.results
       .map((po) => `  <url>\n    <loc>https://skyjrat.com/posts/${escapeHtml(po.slug)}</loc>\n    <lastmod>${escapeHtml(po.date)}</lastmod>\n  </url>`)
       .join("\n");
-    const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${home}\n${posts}\n</urlset>`;
+    const privacy = `  <url>\n    <loc>https://skyjrat.com/privacy</loc>\n  </url>`;
+    const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${home}\n${privacy}\n${posts}\n</urlset>`;
     return new Response(req.method === "HEAD" ? null : body, { headers: { "content-type": "application/xml; charset=utf-8" } });
   } catch (err) {
     console.error("sitemap render failed:", err);
@@ -2417,7 +2419,7 @@ async function adminHub(env, nonce) {
   return adminShell("skyjrat — admin", `<h1 class="hero-h1">admin<span class="accent-dot">.</span></h1>
     <p class="muted">Pick a section. Everything here is private to this password — nothing on these pages is indexed or linked from the public site.</p>
     <div class="card-grid hub-grid">
-      ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", viewsRes?.n ?? 0, "views all-time")}
+      ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", viewsRes?.n ?? 0, "views · last 12 months")}
       ${card("/admin/logins", "Logins", "Who has tried to sign in, from where — revoke intruder sessions and block IPs.", failedLoginsRes?.n ?? 0, "failed logins · 24h")}
       ${card("/admin/projects", "Projects", "The project cards on the home page — create, edit, hide, reorder and delete.", projectsRes?.n ?? 0, "projects")}
       ${card("/admin/posts", "Writing", "Posts in Markdown. Drafts stay private until you publish them.", (publishedRes?.n ?? 0) + (draftRes?.n ?? 0), `posts · ${publishedRes?.n ?? 0} published, ${draftRes?.n ?? 0} drafts`)}
@@ -2656,7 +2658,35 @@ async function handleAdmin(req, url, env, nonce) {
 // Router
 // ---------------------------------------------------------------------------
 
+// Daily retention prune (see "triggers" in wrangler.jsonc). Each
+// statement is IF NOT EXISTS-independent and run individually, like
+// ensureSchema, so one failing delete cannot stop the others. This
+// makes retention real rather than opportunistic: without it, rows
+// only ever disappear when the next relevant request happens.
+async function pruneOldData(db) {
+  await ensureSchema(db);
+  const now = Date.now();
+  const statements = [
+    ["DELETE FROM pageviews WHERE ts < ?", now - 365 * 86400000], // 12 months
+    ["DELETE FROM login_events WHERE ts < ?", now - 90 * 86400000], // 90 days
+    ["DELETE FROM login_attempts WHERE ts < ?", now - ATTEMPT_WINDOW_MS], // 15 minutes
+    ["DELETE FROM contact_attempts WHERE ts < ?", now - CONTACT_WINDOW_MS], // 1 hour
+    ["DELETE FROM sessions WHERE expires_at < ?", now], // expired sessions
+  ];
+  for (const [sql, cutoff] of statements) {
+    try {
+      await db.prepare(sql).bind(cutoff).run();
+    } catch (err) {
+      console.error("retention prune failed:", sql, err);
+    }
+  }
+}
+
 export default {
+  async scheduled(_event, env) {
+    if (!env.DB) return;
+    await pruneOldData(env.DB);
+  },
   async fetch(req, env) {
     const url = new URL(req.url);
     const nonce = nonceForRequest(); // fresh per request — see buildCSP()

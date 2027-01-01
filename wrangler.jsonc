@@ -42,6 +42,9 @@
   // No per-version preview URLs for this project; state the intent to keep
   // deploy output quiet.
   "preview_urls": false,
+  // Daily retention prune (see pruneOldData in src/worker.js): pageviews
+  // 12 months, login events 90 days, attempt windows, expired sessions.
+  "triggers": { "crons": ["0 3 * * *"] },
   // Persist invocation + console logs to Workers Logs, queryable in the
   // Cloudflare dashboard (that's where console.error output goes).
   "observability": {

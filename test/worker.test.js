@@ -386,6 +386,7 @@ class RouterDB {
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ts")) db.attempts = db.attempts.filter((r) => r.ts >= a[0]);
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ip")) db.attempts = db.attempts.filter((r) => r.ip !== a[0]);
         else if (sql.startsWith("INSERT INTO pageviews")) db.pageviews.push({ path: a[0], ts: a[1], country: a[2], referrer: a[3] });
+        else if (sql.startsWith("DELETE FROM pageviews")) db.pageviews = db.pageviews.filter((r) => r.ts >= a[0]);
         else if (sql.startsWith("INSERT INTO contact_attempts")) db.contactAttempts.push({ ip: a[0], ts: a[1] });
         else if (sql.startsWith("DELETE FROM contact_attempts WHERE ts")) db.contactAttempts = db.contactAttempts.filter((r) => r.ts >= a[0]);
         // CREATE TABLE / CREATE INDEX: no-op.
@@ -531,6 +532,7 @@ class RouterDB {
 
 const HOME_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /></head><body><script src="/js/main.js" defer></script><div class="card-grid"><!--PROJECTS--></div><div class="tag-filter-slot"><!--TAGFILTER--></div><ul class="post-list"><!--POSTS--></ul><p>home</p></body>';
 const NOT_FOUND_HTML = '<!doctype html><head></head><body><p>404</p></body>';
+const PRIVACY_HTML = '<!doctype html><head><link rel="stylesheet" href="/css/styles.css" /><script src="/js/main.js" defer></script></head><body><h1>Privacy</h1><p>legitimate interests</p></body>';
 
 function fakeAssets() {
   return {
@@ -538,6 +540,7 @@ function fakeAssets() {
       const path = new URL(req.url).pathname;
       if (path === "/") return new Response(HOME_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (path === "/css/styles.css") return new Response("body{}", { headers: { "content-type": "text/css" } });
+      if (path === "/privacy") return new Response(PRIVACY_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (path === "/sitemap.xml") return new Response("<urlset/>", { headers: { "content-type": "application/xml" } });
       return new Response(NOT_FOUND_HTML, { status: 404, headers: { "content-type": "text/html; charset=utf-8" } });
     },
@@ -1379,7 +1382,7 @@ test("admin hub shows section cards with live counts, not the traffic chart", as
   assert.match(body, /Writing/);
   assert.match(body, /1 published, 1 drafts/);
   assert.doesNotMatch(body, /data-height="/);
-  assert.doesNotMatch(body, /views ·/);
+  assert.doesNotMatch(body, /views · 28 days/); // the traffic chart itself, not a hub card label
 });
 
 test("draft preview renders behind the session gate and stays hidden publicly", async () => {
@@ -1461,7 +1464,7 @@ test("admin chrome labels match their destinations", async () => {
   const hub = await (await call(env, "/admin", { headers: { cookie } })).text();
   assert.match(hub, />Hub<\/a>/);
   assert.match(hub, /href="\/admin\/traffic"[^>]*>Traffic<\/a>/);
-  assert.match(hub, /views all-time/);
+  assert.match(hub, /views · last 12 months/);
   assert.match(hub, /<span class="hub-count">1 /); // one recorded view
 
   // Traffic page is labelled Traffic, not admin.
@@ -1885,6 +1888,40 @@ test("revoking a session or an IP's sessions logs only that session out", async 
   const thirdCookie = await loginWithIp("203.0.113.9");
   assert.equal((await call(env, "/admin/logins/revoke-ip", postForm({ ip: "203.0.113.9" }, adminCookie))).status, 303);
   assert.equal((await call(env, "/admin", { headers: { cookie: thirdCookie } })).status, 302);
+});
+
+test("GET /privacy serves the stamped privacy page and the sitemap lists it", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/privacy");
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /<h1>Privacy<\/h1>/);
+  assert.match(body, /legitimate interests/);
+  assert.ok(cspNonce(res));
+  const sitemap = await (await call(env, "/sitemap.xml")).text();
+  assert.match(sitemap, /<loc>https:\/\/skyjrat\.com\/privacy<\/loc>/);
+});
+
+test("scheduled prune deletes only rows past their retention period", async () => {
+  const { env, db } = makeEnv();
+  const now = Date.now();
+  const day = 86400000;
+  db.pageviews.push(
+    { path: "/", ts: now - 400 * day, country: "GB", referrer: "direct" },
+    { path: "/", ts: now - 30 * day, country: "GB", referrer: "direct" },
+  );
+  db.loginEvents.push({ id: 1, ip: "1.1.1.1", ts: now - 100 * day, success: 0, country: "-", city: "-" }, { id: 2, ip: "1.1.1.1", ts: now - day, success: 1, country: "GB", city: "London" });
+  db.attempts.push({ ip: "1.1.1.1", ts: now - 60 * 60 * 1000 }, { ip: "1.1.1.1", ts: now - 1000 });
+  db.contactAttempts.push({ ip: "1.1.1.1", ts: now - 2 * 60 * 60 * 1000 }, { ip: "1.1.1.1", ts: now - 1000 });
+  db.sessions.set("expired", { created_at: now - 40 * day, expires_at: now - day, ip: "1.1.1.1" });
+  db.sessions.set("live", { created_at: now, expires_at: now + 30 * day, ip: "1.1.1.1" });
+  await worker.scheduled({}, env, {});
+  assert.equal(db.pageviews.length, 1);
+  assert.equal(db.loginEvents.length, 1);
+  assert.equal(db.attempts.length, 1);
+  assert.equal(db.contactAttempts.length, 1);
+  assert.equal(db.sessions.has("expired"), false);
+  assert.equal(db.sessions.has("live"), true);
 });
 
 test("admin gating: trailing slash, unknown paths, traffic gate, and image GET", async () => {
