@@ -106,6 +106,12 @@ The things edited by hand in this repo are:
 
 Post bodies are Markdown rendered by an allowlist-only renderer that escapes raw HTML. Supported: headings (a `#` renders as `h2`, since the post title is the `h1`), paragraphs, bold/italic, inline code and fenced code blocks, links and images (http/https, root-relative, or fragment URLs only), lists, blockquotes, tables, and `---` rules. Posts have optional comma-separated **tags**, shown as chips on the home list and post page, used as feed `<category>`s and JSON-LD `keywords` (when present), and power a client-side filter above the Writing list. Post pages emit `BlogPosting` JSON-LD. `/feed.xml` and `/sitemap.xml` are generated from published posts on each request, so publishing needs no extra file edits. `GET /posts/<slug>.html` 301s to the clean URL.
 
+## Privacy / UK GDPR
+
+- **Notice:** [`src/assets/privacy.html`](src/assets/privacy.html) (`/privacy`, linked from the footers and the sitemap) states the purposes, lawful bases (legitimate interests for analytics and admin auditing; consent on contact-form submission), processors (Cloudflare, plus Google for the Gmail inbox that receives contact messages), and retention periods. Update it whenever a data flow changes.
+- **Retention is enforced by a daily cron** (`pruneOldData` in `src/worker.js`, `triggers.crons` in `wrangler.jsonc`): pageviews 12 months, login events 90 days, attempt windows, expired sessions. Blocked IPs are the exception — they stay blocked until unblocked manually.
+- **ICO fee:** assessed as exempt — the site is purely personal/hobby, not used to solicit work. Re-check the ICO fee self-assessment if that changes.
+
 ## Email
 
 - **Inbound (dashboard-managed, not in this repo):** Email Routing forwards `admin@skyjrat.com` — and, via a catch-all, anything else addressed to the domain — to the owner's personal inbox. Mail DNS records are managed by Cloudflare in the dashboard; nothing in this repo defines them.
