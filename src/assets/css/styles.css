@@ -31,6 +31,10 @@
   --accent-hover: #43203c;
   --accent-contrast: #ffffff;
   --accent-2: #9c5f1a;
+  /* Classic blue for inline links that must read as clickable
+     (e.g. IP addresses on the Logins page), distinct from --accent. */
+  --link: #1e40af;
+  --link-hover: #1e3a8a;
   --chip: #e8dcc0;
   --error: #8f2718;
   --error-border: #8f2718;
@@ -60,6 +64,8 @@ html[data-theme="dark"] {
   --accent-hover: #e2c2e2;
   --accent-contrast: #171a20;
   --accent-2: #6fd3c7;
+  --link: #93c5fd;
+  --link-hover: #bfdbfe;
   --chip: #262d39;
   --error: #f87171;
   --error-border: #f87171;
@@ -1645,6 +1651,18 @@ html.js.reveal-ready .reveal.in {
   color: var(--text-muted);
 }
 
+/* IP addresses are links (to an external lookup) — make them look
+   like links, not plain text. */
+.admin-row-main a.mono {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.admin-row-main a.mono:hover {
+  color: var(--link-hover);
+}
+
 /* Project URLs are single unbreakable strings; let them wrap
    instead of forcing the row wider than the viewport. */
 .admin-row-main > * {
@@ -2031,6 +2049,9 @@ html.js.reveal-ready .reveal.in {
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 3px;
+  }
+  .admin-row-main a.mono {
+    color: LinkText;
   }
   .card,
   .auth-card,
