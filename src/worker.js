@@ -92,6 +92,15 @@ const SCHEMA = [
   // One-row marker so ensureSeed() runs its seed inserts exactly once per
   // database — deleting every project/post later must not resurrect them.
   "CREATE TABLE IF NOT EXISTS seeded (id INTEGER PRIMARY KEY CHECK (id = 1))",
+  // Login audit log (separate from login_attempts, which is pruned after
+  // 15 minutes for rate limiting): every attempt, success or failure,
+  // with the IP and the coarse city/country the edge reported. Pruned
+  // to 90 days on each recorded attempt.
+  "CREATE TABLE IF NOT EXISTS login_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, ts INTEGER NOT NULL, success INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '-', city TEXT NOT NULL DEFAULT '-')",
+  "CREATE INDEX IF NOT EXISTS idx_login_events_ts ON login_events (ts)",
+  // IPs blocked from the admin area (login + authenticated pages).
+  // Blocking also revokes that IP's live sessions.
+  "CREATE TABLE IF NOT EXISTS blocked_ips (ip TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
 ];
 
 let schemaReady = false; // per-isolate flag
@@ -116,7 +125,23 @@ async function ensureSchema(db) {
     }
   }
   schemaReady = ok;
-  if (ok) await ensurePostTagsColumn(db);
+  if (ok) {
+    await ensurePostTagsColumn(db);
+    await ensureSessionsIpColumn(db);
+  }
+}
+
+// Migration for databases created before sessions recorded the IP
+// that created them (needed to list/revoke sessions per IP).
+async function ensureSessionsIpColumn(db) {
+  try {
+    const info = await db.prepare("PRAGMA table_info(sessions)").all();
+    if (!(info.results || []).some((r) => r.name === "ip")) {
+      await db.prepare("ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''").run();
+    }
+  } catch (err) {
+    console.error("sessions.ip migration failed:", err);
+  }
 }
 
 // Migration for databases created before posts had a tags column:
@@ -297,12 +322,12 @@ async function getSessionToken(req, db) {
   return row ? row.token : null; // stored hash — callers only test truthiness
 }
 
-async function issueSession(db) {
+async function issueSession(db, ip = "") {
   const token = randomToken();
   const now = Date.now();
   await db
-    .prepare("INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)")
-    .bind(await hashToken(token), now, now + SESSION_TTL_SEC * 1000)
+    .prepare("INSERT INTO sessions (token, created_at, expires_at, ip) VALUES (?, ?, ?, ?)")
+    .bind(await hashToken(token), now, now + SESSION_TTL_SEC * 1000, ip)
     .run();
   await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run(); // prune
   return token;
@@ -320,6 +345,78 @@ async function isRateLimited(db, ip) {
     .bind(ip)
     .first();
   return row ? row.n >= MAX_ATTEMPTS : false;
+}
+
+// ---------------------------------------------------------------------------
+// Login audit + IP blocking
+// ---------------------------------------------------------------------------
+
+// Coarse location from the edge headers only (city + country, no
+// coordinates). '-' when the edge provides nothing. Values are
+// sanitised before storage; rendering escapes them again.
+function clientLocation(req) {
+  const clean = (v, max) => {
+    const s = typeof v === "string" ? v.replace(/[\u0000-\u0020\u007f]/g, " ").trim() : "";
+    return s ? s.slice(0, max) : "-";
+  };
+  return { country: clean(req.headers.get("CF-IPCountry"), 8), city: clean(req.headers.get("CF-IPCity"), 64) };
+}
+
+// IPv4 (octets checked) or IPv6 (hex + colons, optional IPv4 tail).
+// Loose on purpose — this only guards the admin's own block list
+// against junk rows, not a network-boundary decision.
+function isValidIp(ip) {
+  if (typeof ip !== "string" || !ip || ip.length > 45) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return ip.split(".").every((o) => Number(o) <= 255);
+  return ip.includes(":") && /^[0-9a-fA-F:]+(\.[0-9a-fA-F]+)*$/.test(ip);
+}
+
+// Audit-log one login attempt. Best-effort: a logging failure must
+// never break the login itself. Prunes events older than 90 days.
+async function recordLoginEvent(db, ip, success, req) {
+  try {
+    const { country, city } = clientLocation(req);
+    await db
+      .prepare("INSERT INTO login_events (ip, ts, success, country, city) VALUES (?, ?, ?, ?, ?)")
+      .bind(ip, Date.now(), success ? 1 : 0, country, city)
+      .run();
+    await db.prepare("DELETE FROM login_events WHERE ts < ?").bind(Date.now() - 90 * 86400000).run();
+  } catch (err) {
+    console.error("login event recording failed:", err);
+  }
+}
+
+async function isBlocked(db, ip) {
+  const row = await db.prepare("SELECT 1 AS ok FROM blocked_ips WHERE ip = ?").bind(ip).first();
+  return !!row;
+}
+
+// Block an IP and revoke any live sessions it holds, so a block takes
+// effect immediately rather than at next login.
+async function blockIp(db, ip) {
+  await db.prepare("INSERT OR REPLACE INTO blocked_ips (ip, created_at) VALUES (?, ?)").bind(ip, Date.now()).run();
+  await db.prepare("DELETE FROM sessions WHERE ip = ?").bind(ip).run();
+}
+
+async function unblockIp(db, ip) {
+  await db.prepare("DELETE FROM blocked_ips WHERE ip = ?").bind(ip).run();
+}
+
+async function fetchLoginEvents(db) {
+  const [eventsRes, sessionsRes, blockedRes] = await Promise.all([
+    db.prepare("SELECT id, ip, ts, success, country, city FROM login_events ORDER BY ts DESC, id DESC LIMIT 100").all(),
+    db.prepare("SELECT token, ip, created_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY created_at DESC LIMIT 50").bind(Date.now()).all(),
+    db.prepare("SELECT ip, created_at FROM blocked_ips ORDER BY created_at DESC").all(),
+  ]);
+  return { events: eventsRes.results || [], sessions: sessionsRes.results || [], blocked: blockedRes.results || [] };
+}
+
+function fmtTs(ts) {
+  return new Date(ts).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
+
+function locationLabel(country, city) {
+  return city && city !== "-" ? `${city}, ${country}` : country;
 }
 
 // ---------------------------------------------------------------------------
@@ -941,6 +1038,7 @@ function adminHeader(nonce, active) {
       <span class="nav-badge">private</span>
       ${nav("/admin", "Hub")}
       ${nav("/admin/traffic", "Traffic")}
+      ${nav("/admin/logins", "Logins")}
       ${nav("/admin/projects", "Projects")}
       ${nav("/admin/posts", "Writing")}
       <form method="post" action="/admin/logout" class="inline-form"><button class="btn btn-ghost" type="submit">log out</button></form>
@@ -2280,12 +2378,14 @@ async function handleLogin(req, env) {
       .prepare("INSERT INTO login_attempts (ip, ts) VALUES (?, ?)")
       .bind(ip, Date.now())
       .run();
+    await recordLoginEvent(env.DB, ip, false, req);
     return json({ error: "wrong password" }, 401);
   }
 
+  await recordLoginEvent(env.DB, ip, true, req);
   await env.DB.prepare("DELETE FROM login_attempts WHERE ip = ?").bind(ip).run();
 
-  const token = await issueSession(env.DB);
+  const token = await issueSession(env.DB, ip);
   // Response.redirect() returns immutable headers, so build the 302 manually
   // to attach the session cookie.
   return new Response(null, {
@@ -2299,13 +2399,14 @@ async function handleLogin(req, env) {
 
 // The admin hub: a landing page listing the private sections, so the
 // dashboard no longer lands on traffic by default. Counts come from
-// four cheap COUNT queries on the same database.
+// five cheap COUNT queries on the same database.
 async function adminHub(env, nonce) {
-  const [viewsRes, projectsRes, publishedRes, draftRes] = await Promise.all([
+  const [viewsRes, projectsRes, publishedRes, draftRes, failedLoginsRes] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM pageviews").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM projects").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'published'").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status = 'draft'").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM login_events WHERE success = 0 AND ts >= ?").bind(Date.now() - 86400000).first(),
   ]);
   const card = (href, title, desc, count, countLabel) => `<a class="card hub-card" href="${href}">
       <span class="hub-count">${count} <span class="hub-count-label">${countLabel}</span></span>
@@ -2317,14 +2418,160 @@ async function adminHub(env, nonce) {
     <p class="muted">Pick a section. Everything here is private to this password — nothing on these pages is indexed or linked from the public site.</p>
     <div class="card-grid hub-grid">
       ${card("/admin/traffic", "Traffic", "Where the site gets looked at: page views, top pages, referrers and countries.", viewsRes?.n ?? 0, "views all-time")}
+      ${card("/admin/logins", "Logins", "Who has tried to sign in, from where — revoke intruder sessions and block IPs.", failedLoginsRes?.n ?? 0, "failed logins · 24h")}
       ${card("/admin/projects", "Projects", "The project cards on the home page — create, edit, hide, reorder and delete.", projectsRes?.n ?? 0, "projects")}
       ${card("/admin/posts", "Writing", "Posts in Markdown. Drafts stay private until you publish them.", (publishedRes?.n ?? 0) + (draftRes?.n ?? 0), `posts · ${publishedRes?.n ?? 0} published, ${draftRes?.n ?? 0} drafts`)}
     </div>`, nonce, "/admin", env);
 }
 
 // ---------------------------------------------------------------------------
+// Login audit page — /admin/logins. Lists recent attempts (IP + coarse
+// city/country from the edge), live sessions and blocked IPs, with
+// actions to revoke a session (or all of an IP's) and to block/unblock
+// an IP. Blocking also revokes that IP's sessions immediately.
+// ---------------------------------------------------------------------------
+
+function loginsPage(data, nonce, env, error) {
+  const blockedIps = new Set(data.blocked.map((b) => b.ip));
+  const sessionIps = new Set(data.sessions.map((s) => s.ip).filter(Boolean));
+  const errHtml = error ? `<ul class="form-errors" role="alert"><li>${escapeHtml(error)}</li></ul>` : "";
+  const blockForm = (ip) =>
+    `<form method="post" action="/admin/logins/block" class="inline-form js-confirm" data-confirm="Block ${escapeHtml(ip)}? This revokes its sessions and stops it signing in."><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><button class="btn btn-ghost" type="submit">Block IP</button></form>`;
+  const unblockForm = (ip) =>
+    `<form method="post" action="/admin/logins/unblock" class="inline-form"><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><button class="btn btn-ghost" type="submit">Unblock</button></form>`;
+  const revokeIpForm = (ip) =>
+    `<form method="post" action="/admin/logins/revoke-ip" class="inline-form js-confirm" data-confirm="Revoke all sessions for ${escapeHtml(ip)}?"><input type="hidden" name="ip" value="${escapeHtml(ip)}" /><button class="btn btn-ghost" type="submit">Revoke sessions</button></form>`;
+
+  const eventRows = data.events.length
+    ? data.events
+        .map((e) => `<li class="admin-row">
+      <div class="admin-row-main">
+        <strong class="mono">${escapeHtml(e.ip)}</strong>
+        <span class="muted">${escapeHtml(locationLabel(e.country, e.city))}</span>
+        <span class="muted">${escapeHtml(fmtTs(e.ts))}</span>
+        <span class="status-badge status-${e.success ? "published" : "draft"}">${e.success ? "success" : "failed"}</span>
+      </div>
+      <div class="admin-row-actions">
+        ${blockedIps.has(e.ip) ? `<span class="status-badge">blocked</span>${unblockForm(e.ip)}` : `${sessionIps.has(e.ip) ? revokeIpForm(e.ip) : ""}${blockForm(e.ip)}`}
+      </div>
+    </li>`)
+        .join("")
+    : `<li class="muted">No login attempts recorded yet.</li>`;
+
+  const sessionRows = data.sessions.length
+    ? data.sessions
+        .map((s) => `<li class="admin-row">
+      <div class="admin-row-main">
+        <strong class="mono">${escapeHtml(s.ip || "unknown")}</strong>
+        <span class="muted">session ${escapeHtml(String(s.token).slice(0, 8))}…</span>
+        <span class="muted">created ${escapeHtml(fmtTs(s.created_at))} · expires ${escapeHtml(fmtTs(s.expires_at))}</span>
+      </div>
+      <div class="admin-row-actions">
+        <form method="post" action="/admin/logins/revoke-session" class="inline-form js-confirm" data-confirm="Revoke this session?"><input type="hidden" name="token" value="${escapeHtml(s.token)}" /><button class="btn btn-ghost" type="submit">Revoke</button></form>
+        ${s.ip && !blockedIps.has(s.ip) ? blockForm(s.ip) : ""}
+      </div>
+    </li>`)
+        .join("")
+    : `<li class="muted">No active sessions.</li>`;
+
+  const blockedRows = data.blocked.length
+    ? data.blocked
+        .map((b) => `<li class="admin-row">
+      <div class="admin-row-main">
+        <strong class="mono">${escapeHtml(b.ip)}</strong>
+        <span class="muted">blocked ${escapeHtml(fmtTs(b.created_at))}</span>
+      </div>
+      <div class="admin-row-actions">${unblockForm(b.ip)}</div>
+    </li>`)
+        .join("")
+    : `<li class="muted">No blocked IPs.</li>`;
+
+  return adminShell(
+    "skyjrat — logins",
+    `<h1 class="section-title">Logins</h1>
+    <p class="muted">Every admin sign-in attempt, most recent first (kept for 90 days). Locations are coarse — city and country from the Cloudflare edge, no coordinates. Blocking an IP revokes its live sessions and stops it signing in; the public site is unaffected.</p>
+    ${errHtml}
+    <h2 class="section-title">Recent attempts</h2>
+    <ul class="admin-list">${eventRows}</ul>
+    <h2 class="section-title">Active sessions</h2>
+    <ul class="admin-list">${sessionRows}</ul>
+    <h2 class="section-title">Blocked IPs</h2>
+    <ul class="admin-list">${blockedRows}</ul>
+    <p><a href="/admin">← admin hub</a></p>
+    <script nonce="${nonce}">document.querySelectorAll("form.js-confirm").forEach(function (f) { f.addEventListener("submit", function (e) { if (!confirm(f.dataset.confirm)) e.preventDefault(); }); });</script>`,
+    nonce,
+    "/admin/logins",
+    env
+  );
+}
+
+async function readFormValue(req, key) {
+  try {
+    const fd = await req.formData();
+    const v = fd.get(key);
+    return typeof v === "string" ? v.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+const redirectToLogins = (req) => new Response(null, { status: 303, headers: { location: new URL("/admin/logins", req.url).href } });
+const redirectToLogin = (req) => new Response(null, { status: 303, headers: { location: new URL("/admin/login", req.url).href } });
+
+async function handleLogins(req, url, env, nonce, currentToken) {
+  const p = url.pathname;
+  if (p === "/admin/logins" && req.method === "GET") {
+    return loginsPage(await fetchLoginEvents(env.DB), nonce, env);
+  }
+  if (p === "/admin/logins/block" && req.method === "POST") {
+    const ip = await readFormValue(req, "ip");
+    if (!isValidIp(ip)) return loginsPage(await fetchLoginEvents(env.DB), nonce, env, "That does not look like a valid IP address.");
+    await blockIp(env.DB, ip);
+    return ip === clientIp(req) ? redirectToLogin(req) : redirectToLogins(req);
+  }
+  if (p === "/admin/logins/unblock" && req.method === "POST") {
+    const ip = await readFormValue(req, "ip");
+    if (isValidIp(ip)) await unblockIp(env.DB, ip);
+    return redirectToLogins(req);
+  }
+  if (p === "/admin/logins/revoke-session" && req.method === "POST") {
+    const token = await readFormValue(req, "token");
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+      return loginsPage(await fetchLoginEvents(env.DB), nonce, env, "Invalid session identifier.");
+    }
+    await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+    return token === currentToken ? redirectToLogin(req) : redirectToLogins(req);
+  }
+  if (p === "/admin/logins/revoke-ip" && req.method === "POST") {
+    const ip = await readFormValue(req, "ip");
+    if (!isValidIp(ip)) return loginsPage(await fetchLoginEvents(env.DB), nonce, env, "That does not look like a valid IP address.");
+    await env.DB.prepare("DELETE FROM sessions WHERE ip = ?").bind(ip).run();
+    return ip === clientIp(req) ? redirectToLogin(req) : redirectToLogins(req);
+  }
+  return new Response("Not found", { status: 404 });
+}
+
+// ---------------------------------------------------------------------------
 // Admin panel router
 // ---------------------------------------------------------------------------
+
+function blockedPage(nonce, env) {
+  const res = html(
+    PAGE_SHELL(
+      "skyjrat — access blocked",
+      `<main class="private-main">
+  <div class="auth-card">
+    <h1>blocked<span class="accent-dot">.</span></h1>
+    <p class="muted">This IP has been blocked from the admin area.</p>
+    <p class="auth-back"><a href="/">← back to the site</a></p>
+  </div>
+</main>`,
+      nonce,
+      env
+    )
+  );
+  return new Response(res.body, { status: 403, headers: res.headers });
+}
 
 async function handleAdmin(req, url, env, nonce) {
   const p = url.pathname;
@@ -2338,15 +2585,6 @@ async function handleAdmin(req, url, env, nonce) {
   // requests. Seeding is deferred until a session is proven (below),
   // so anonymous /admin hits never write seed rows.
   await ensureSchema(env.DB);
-
-  if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce, env);
-  if (p === "/admin/login" && req.method === "HEAD") {
-    // Headers-only, as HEAD promises; the body would be dropped anyway.
-    return new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
-  }
-  // `await` matters: a bare `return promise` inside try/catch does not
-  // trigger the catch when the promise rejects.
-  if (p === "/admin/login" && req.method === "POST") return await handleLogin(req, env);
 
   if (p === "/admin/logout" && req.method === "POST") {
     const token = readSessionCookie(req);
@@ -2365,6 +2603,23 @@ async function handleAdmin(req, url, env, nonce) {
     });
   }
 
+  // Blocked IPs get 403 everywhere in the admin area (logout above is
+  // the exception, so a blocked browser can still clear its cookie).
+  if (await isBlocked(env.DB, clientIp(req))) {
+    if (p === "/admin/login" && req.method === "POST") return json({ error: "access blocked" }, 403);
+    if (req.method === "HEAD") return new Response(null, { status: 403 });
+    return blockedPage(nonce, env);
+  }
+
+  if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce, env);
+  if (p === "/admin/login" && req.method === "HEAD") {
+    // Headers-only, as HEAD promises; the body would be dropped anyway.
+    return new Response(null, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+  }
+  // `await` matters: a bare `return promise` inside try/catch does not
+  // trigger the catch when the promise rejects.
+  if (p === "/admin/login" && req.method === "POST") return await handleLogin(req, env);
+
   const token = await getSessionToken(req, env.DB);
   if (!token) return Response.redirect(new URL("/admin/login", url), 302);
   // Seed on first authenticated visit too, so the panel shows the
@@ -2381,6 +2636,9 @@ async function handleAdmin(req, url, env, nonce) {
   if (p === "/admin/traffic") {
     const stats = await fetchStats(env.DB, url.searchParams.get("range"));
     return adminPage(stats, nonce, env);
+  }
+  if (p === "/admin/logins" || p.startsWith("/admin/logins/")) {
+    return await handleLogins(req, url, env, nonce, token);
   }
   if (p === "/admin/projects" || p.startsWith("/admin/projects/")) {
     return await handleProjects(req, url, env, nonce);
@@ -2528,5 +2786,7 @@ export {
   normalizeTrackPath,
   trackAllowed,
   verifyPassword,
+  clientLocation,
+  isValidIp,
   versionAssetUrls,
 };

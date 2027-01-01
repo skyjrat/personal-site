@@ -29,6 +29,8 @@ import {
   trackAllowed,
   formatPostDate,
   isSafeUrl,
+  clientLocation,
+  isValidIp,
   readingMinutes,
   renderMarkdown,
   validateContact,
@@ -332,6 +334,9 @@ class RouterDB {
     this.projects = new Map(); // slug -> row
     this.posts = new Map(); // slug -> row
     this.seeded = false;
+    this.loginEvents = []; // { id, ip, ts, success, country, city }
+    this.blockedIps = new Map(); // ip -> created_at
+    this._loginEventSeq = 0;
   }
   prepare(sql) {
     const db = this;
@@ -367,10 +372,16 @@ class RouterDB {
           const row = db.projects.get(a[7]);
           if (row) Object.assign(row, { title: a[0], blurb: a[1], tags: a[2], url: a[3], sort_order: a[4], visible: a[5], updated_at: a[6] });
         } else if (sql.startsWith("DELETE FROM projects WHERE slug")) db.projects.delete(a[0]);
-        else if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2] });
+        else if (sql.startsWith("INSERT INTO sessions")) db.sessions.set(a[0], { created_at: a[1], expires_at: a[2], ip: a[3] || "" });
         else if (sql.startsWith("DELETE FROM sessions WHERE expires_at")) {
           for (const [k, v] of db.sessions) if (v.expires_at < a[0]) db.sessions.delete(k);
         } else if (sql.startsWith("DELETE FROM sessions WHERE token")) db.sessions.delete(a[0]);
+        else if (sql.startsWith("DELETE FROM sessions WHERE ip")) {
+          for (const [k, v] of db.sessions) if (v.ip === a[0]) db.sessions.delete(k);
+        } else if (sql.startsWith("INSERT INTO login_events")) db.loginEvents.push({ id: ++db._loginEventSeq, ip: a[0], ts: a[1], success: a[2], country: a[3], city: a[4] });
+        else if (sql.startsWith("DELETE FROM login_events")) db.loginEvents = db.loginEvents.filter((r) => r.ts >= a[0]);
+        else if (sql.startsWith("INSERT OR REPLACE INTO blocked_ips")) db.blockedIps.set(a[0], a[1]);
+        else if (sql.startsWith("DELETE FROM blocked_ips")) db.blockedIps.delete(a[0]);
         else if (sql.startsWith("INSERT INTO login_attempts")) db.attempts.push({ ip: a[0], ts: a[1] });
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ts")) db.attempts = db.attempts.filter((r) => r.ts >= a[0]);
         else if (sql.startsWith("DELETE FROM login_attempts WHERE ip")) db.attempts = db.attempts.filter((r) => r.ip !== a[0]);
@@ -383,6 +394,8 @@ class RouterDB {
       async first() {
         const a = stmt._args;
         if (sql.startsWith("SELECT 1 AS ok FROM seeded")) return db.seeded ? { ok: 1 } : null;
+        if (sql.startsWith("SELECT 1 AS ok FROM blocked_ips")) return db.blockedIps.has(a[0]) ? { ok: 1 } : null;
+        if (sql.startsWith("SELECT COUNT(*) AS n FROM login_events")) return { n: db.loginEvents.filter((r) => r.success === 0 && r.ts >= a[0]).length };
         if (sql.startsWith("SELECT token FROM sessions")) {
           const row = db.sessions.get(a[0]);
           return row && row.expires_at > a[1] ? { token: a[0] } : null;
@@ -420,6 +433,21 @@ class RouterDB {
         return null;
       },
       async all() {
+        if (sql.startsWith("SELECT id, ip, ts, success, country, city FROM login_events")) {
+          return { results: [...db.loginEvents].sort((x, y) => y.ts - x.ts || y.id - x.id).slice(0, 100) };
+        }
+        if (sql.startsWith("SELECT token, ip, created_at, expires_at FROM sessions")) {
+          return {
+            results: [...db.sessions.entries()]
+              .filter(([, v]) => v.expires_at > stmt._args[0])
+              .sort(([, x], [, y]) => y.created_at - x.created_at)
+              .slice(0, 50)
+              .map(([token, v]) => ({ token, ...v })),
+          };
+        }
+        if (sql.startsWith("SELECT ip, created_at FROM blocked_ips")) {
+          return { results: [...db.blockedIps.entries()].map(([ip, created_at]) => ({ ip, created_at })).sort((x, y) => y.created_at - x.created_at) };
+        }
         const inRange = db.pageviews.filter((r) => r.ts >= stmt._args[0]);
         const group = (key, filter = () => true) => {
           const counts = new Map();
@@ -1780,6 +1808,83 @@ test("login rate-limits after 10 failures from one IP, and misconfigured auth fa
   assert.equal(blocked.status, 429);
   const bare = { DB: new RouterDB(), ASSETS: fakeAssets() };
   assert.equal((await call(bare, "/admin/login", postJson("/admin/login", { password: "x" }))).status, 503);
+});
+
+test("isValidIp and clientLocation", () => {
+  assert.equal(isValidIp("203.0.113.7"), true);
+  assert.equal(isValidIp("999.1.1.1"), false);
+  assert.equal(isValidIp("1.2.3"), false);
+  assert.equal(isValidIp("2001:db8::1"), true);
+  assert.equal(isValidIp("::1"), true);
+  assert.equal(isValidIp("not-an-ip"), false);
+  assert.equal(isValidIp(""), false);
+  const located = clientLocation(new Request("https://skyjrat.com/admin/login", { headers: { "CF-IPCountry": "GB", "CF-IPCity": "London" } }));
+  assert.deepEqual(located, { country: "GB", city: "London" });
+  assert.deepEqual(clientLocation(new Request("https://skyjrat.com/admin/login")), { country: "-", city: "-" });
+});
+
+test("/admin/logins requires auth and lists attempts with IP and location", async () => {
+  const { env, db } = makeEnv();
+  assert.equal((await call(env, "/admin/logins")).status, 302);
+  const failed = await call(env, "/admin/login", postJson("/admin/login", { password: "wrong" }, { "CF-Connecting-IP": "198.51.100.23", "CF-IPCountry": "DE", "CF-IPCity": "Berlin" }));
+  assert.equal(failed.status, 401);
+  const ok = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, { "CF-Connecting-IP": "203.0.113.7", "CF-IPCountry": "GB", "CF-IPCity": "London" }));
+  assert.equal(ok.status, 302);
+  assert.equal(db.loginEvents.length, 2);
+  assert.equal(db.loginEvents[0].success, 0);
+  assert.equal(db.loginEvents[1].success, 1);
+  const cookie = (ok.headers.get("set-cookie") || "").split(";")[0];
+  const page = await (await call(env, "/admin/logins", { headers: { cookie } })).text();
+  assert.match(page, /198\.51\.100\.23/);
+  assert.match(page, /Berlin, DE/);
+  assert.match(page, /203\.0\.113\.7/);
+  assert.match(page, /London, GB/);
+  assert.match(page, />failed</);
+  assert.match(page, />success</);
+  assert.match(page, /session [A-Za-z0-9_-]{8}…/); // the live session is listed
+});
+
+test("blocking an IP rejects its logins with 403 until unblocked", async () => {
+  const { env, db } = makeEnv();
+  const cookie = await loginAs(env);
+  const blocked = await call(env, "/admin/logins/block", postForm({ ip: "198.51.100.23" }, cookie));
+  assert.equal(blocked.status, 303);
+  assert.equal(db.blockedIps.has("198.51.100.23"), true);
+  const loginHeaders = { "CF-Connecting-IP": "198.51.100.23" };
+  assert.equal((await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, loginHeaders))).status, 403);
+  assert.equal((await call(env, "/admin/login", { headers: loginHeaders })).status, 403);
+  assert.equal((await call(env, "/admin", { headers: loginHeaders })).status, 403);
+  assert.equal((await call(env, "/admin/logins/unblock", postForm({ ip: "198.51.100.23" }, cookie))).status, 303);
+  assert.equal(db.blockedIps.size, 0);
+  assert.equal((await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, loginHeaders))).status, 302);
+});
+
+test("blocking an IP revokes its live sessions immediately", async () => {
+  const { env, db } = makeEnv();
+  const intruder = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, { "CF-Connecting-IP": "198.51.100.99" }));
+  const intruderCookie = (intruder.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal((await call(env, "/admin", { headers: { cookie: intruderCookie } })).status, 200);
+  const cookie = await loginAs(env);
+  assert.equal((await call(env, "/admin/logins/block", postForm({ ip: "198.51.100.99" }, cookie))).status, 303);
+  assert.equal((await call(env, "/admin", { headers: { cookie: intruderCookie, "CF-Connecting-IP": "198.51.100.99" } })).status, 403);
+});
+
+test("revoking a session or an IP's sessions logs only that session out", async () => {
+  const { env, db } = makeEnv();
+  const loginWithIp = async (ip) => {
+    const res = await call(env, "/admin/login", postJson("/admin/login", { password: "router-password" }, { "CF-Connecting-IP": ip }));
+    return (res.headers.get("set-cookie") || "").split(";")[0];
+  };
+  const adminCookie = await loginWithIp("203.0.113.7");
+  const otherCookie = await loginWithIp("203.0.113.8");
+  const otherHash = [...db.sessions.entries()].find(([, v]) => v.ip === "203.0.113.8")?.[0];
+  assert.ok(otherHash);
+  assert.equal((await call(env, "/admin/logins/revoke-session", postForm({ token: otherHash }, adminCookie))).status, 303);
+  assert.equal((await call(env, "/admin", { headers: { cookie: otherCookie } })).status, 302);
+  assert.equal((await call(env, "/admin", { headers: { cookie: adminCookie } })).status, 200);
+  const thirdCookie = await loginWithIp("203.0.113.9");
+  assert.equal((await call(env, "/admin/logins/revoke-ip", postForm({ ip: "203.0.113.9" }, adminCookie))).status, 303);
+  assert.equal((await call(env, "/admin", { headers: { cookie: thirdCookie } })).status, 302);
 });
 
 test("admin gating: trailing slash, unknown paths, traffic gate, and image GET", async () => {
