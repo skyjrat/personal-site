@@ -815,6 +815,12 @@ function formatPostDate(iso) {
 // Pages
 // ---------------------------------------------------------------------------
 
+// Tab icon: a 16x16 pixel-art rat face — pink ears and nose, pointed
+// muzzle, whiskers — on the plum square, inlined as a data: URI so it
+// costs no extra request. Static HTML files carry the same literal
+// (they can't reference this constant).
+const FAVICON_LINK = `<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2356264e'/%3E%3Crect x='2' y='1' width='2' height='1' fill='%23ffffff'/%3E%3Crect x='12' y='1' width='2' height='1' fill='%23ffffff'/%3E%3Crect x='1' y='2' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='2' width='2' height='1' fill='%23e88bb0'/%3E%3Crect x='4' y='2' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='11' y='2' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='12' y='2' width='2' height='1' fill='%23e88bb0'/%3E%3Crect x='14' y='2' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='1' y='3' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='3' width='2' height='1' fill='%23e88bb0'/%3E%3Crect x='4' y='3' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='11' y='3' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='12' y='3' width='2' height='1' fill='%23e88bb0'/%3E%3Crect x='14' y='3' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='1' y='4' width='14' height='1' fill='%23ffffff'/%3E%3Crect x='1' y='5' width='14' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='6' width='3' height='1' fill='%23ffffff'/%3E%3Crect x='5' y='6' width='1' height='1' fill='%2356264e'/%3E%3Crect x='6' y='6' width='5' height='1' fill='%23ffffff'/%3E%3Crect x='11' y='6' width='1' height='1' fill='%2356264e'/%3E%3Crect x='12' y='6' width='2' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='7' width='2' height='1' fill='%23ffffff'/%3E%3Crect x='4' y='7' width='2' height='1' fill='%2356264e'/%3E%3Crect x='6' y='7' width='4' height='1' fill='%23ffffff'/%3E%3Crect x='10' y='7' width='2' height='1' fill='%2356264e'/%3E%3Crect x='12' y='7' width='2' height='1' fill='%23ffffff'/%3E%3Crect x='3' y='8' width='10' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='9' width='12' height='1' fill='%23ffffff'/%3E%3Crect x='1' y='10' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='3' y='10' width='10' height='1' fill='%23ffffff'/%3E%3Crect x='14' y='10' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='3' y='11' width='10' height='1' fill='%23ffffff'/%3E%3Crect x='2' y='12' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='4' y='12' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='5' y='12' width='2' height='1' fill='%23fdf3e3'/%3E%3Crect x='7' y='12' width='2' height='1' fill='%23e88bb0'/%3E%3Crect x='9' y='12' width='2' height='1' fill='%23fdf3e3'/%3E%3Crect x='11' y='12' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='13' y='12' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='6' y='13' width='4' height='1' fill='%23ffffff'/%3E%3Crect x='7' y='14' width='2' height='1' fill='%23ffffff'/%3E%3C/svg%3E" />`;
+
 const PAGE_SHELL = (title, body, nonce, env) => versionAssetUrls(`<!doctype html>
 <html lang="en">
 <head>
@@ -823,6 +829,7 @@ const PAGE_SHELL = (title, body, nonce, env) => versionAssetUrls(`<!doctype html
   <meta name="color-scheme" content="light dark" />
   <title>${escapeHtml(title)}</title>
   <meta name="robots" content="noindex, nofollow" />
+  ${FAVICON_LINK}
   <link rel="stylesheet" href="/css/styles.css" />
   ${THEME_SCRIPT(nonce)}
 </head>
@@ -2033,7 +2040,7 @@ function postPage(post, prev, next, nonce, bodyHtml, minutes, ogImage, env) {
   <link rel="alternate" type="application/rss+xml" title="skyjrat" href="https://skyjrat.com/feed.xml" />
   <meta name="twitter:card" content="${og === "https://skyjrat.com/og-image.png" ? "summary" : "summary_large_image"}" />
   <script type="application/ld+json">${ld}</script>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%2356264e'/%3E%3Ctext x='50' y='69' font-size='58' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
+  ${FAVICON_LINK}
   <link rel="stylesheet" href="/css/styles.css" />
   ${THEME_SCRIPT(nonce)}
   <script src="/js/main.js" defer></script>
