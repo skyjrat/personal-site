@@ -61,6 +61,8 @@ import { escapeHtml, isSafeUrl, renderMarkdown } from "./assets/js/markdown.js";
 // as compromised and rotate it via the secrets.
 
 const MAX_PASSWORD_LEN = 256; // bounds PBKDF2 CPU cost on the login endpoint
+const CONTACT_MAX_BODY_BYTES = 8192; // a valid form posts ~5 KB at most
+const LOGIN_MAX_BODY_BYTES = 4096; // a password is at most 256 characters
 const SESSION_TTL_SEC = 30 * 24 * 3600; // 30 days
 const MAX_ATTEMPTS = 10; // failed logins allowed per IP…
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // …per 15-minute window
@@ -168,6 +170,38 @@ function json(data, status = 200) {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+// Read a JSON request body, refusing payloads over maxBytes before
+// parsing — an oversized body should cost a 413, not a parse. Returns
+// { body } on success or { error: 400 | 413 } otherwise.
+async function readJsonLimited(req, maxBytes) {
+  if (!req.body) return { error: 400 };
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        return { error: 413 };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { error: 400 };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    return { body: JSON.parse(new TextDecoder().decode(bytes)) };
+  } catch {
+    return { error: 400 };
+  }
 }
 
 // The only IP value we trust for rate limiting is CF-Connecting-IP, which
@@ -461,12 +495,10 @@ async function handleContact(req, env) {
     console.error("contact: EMAIL binding is missing");
     return json({ error: "contact form is unavailable" }, 503);
   }
-  let body;
-  try {
-    body = await req.json();
-  } catch {
-    return json({ error: "invalid request" }, 400);
-  }
+  const parsed = await readJsonLimited(req, CONTACT_MAX_BODY_BYTES);
+  if (parsed.error === 413) return json({ error: "message too large" }, 413);
+  if (parsed.error) return json({ error: "invalid request" }, 400);
+  const body = parsed.body;
   // Honeypot: a filled hidden field means a bot. Pretend success so it
   // learns nothing, and send nothing.
   if (typeof body?.website === "string" && body.website.trim() !== "") {
@@ -2227,11 +2259,9 @@ async function handleLogin(req, env) {
   }
 
   let password = "";
-  try {
-    password = String((await req.json()).password ?? "");
-  } catch {
-    // malformed body — treat as a failed attempt
-  }
+  const parsed = await readJsonLimited(req, LOGIN_MAX_BODY_BYTES);
+  if (!parsed.error) password = String(parsed.body?.password ?? "");
+  // Malformed / oversized body — treat as a failed attempt (below).
   if (password.length > MAX_PASSWORD_LEN) {
     password = password.slice(0, MAX_PASSWORD_LEN); // bound PBKDF2 cost
   }
@@ -2303,11 +2333,11 @@ async function handleAdmin(req, url, env, nonce) {
     console.error("admin: env.DB binding is missing");
     return json({ error: "admin panel is unavailable (database binding missing)" }, 503);
   }
+  // Schema only here: it is idempotent DDL, cached per isolate, and
+  // needed for the login/session lookups below even for anonymous
+  // requests. Seeding is deferred until a session is proven (below),
+  // so anonymous /admin hits never write seed rows.
   await ensureSchema(env.DB);
-  // Seed on first admin visit too, so the panel shows the initial content
-  // even if no public page has been requested yet (marker-guarded, no-op
-  // after the first successful seed).
-  await ensureSeed(env.DB);
 
   if (p === "/admin/login" && req.method === "GET") return loginPage(undefined, nonce, env);
   if (p === "/admin/login" && req.method === "HEAD") {
@@ -2337,6 +2367,10 @@ async function handleAdmin(req, url, env, nonce) {
 
   const token = await getSessionToken(req, env.DB);
   if (!token) return Response.redirect(new URL("/admin/login", url), 302);
+  // Seed on first authenticated visit too, so the panel shows the
+  // initial content even if no public page has been requested yet
+  // (marker-guarded, no-op after the first successful seed).
+  await ensureSeed(env.DB);
   if ((p === "/admin" || p === "/admin/") && url.searchParams.get("range")) {
     // Legacy dashboard URL: the traffic view now lives at /admin/traffic.
     return Response.redirect(new URL("/admin/traffic?range=" + encodeURIComponent(url.searchParams.get("range")), url), 302);

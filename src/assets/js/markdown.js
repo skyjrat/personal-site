@@ -34,6 +34,9 @@ export function isSafeUrl(url) {
     typeof url === "string" &&
     url.length > 0 &&
     !/[\u0000-\u0020\u007f]/.test(url) &&
+    // Backslashes: browsers treat "/\\evil" as "//evil" for special
+    // schemes, so a backslash anywhere can turn a path into a host.
+    !url.includes("\\") &&
     !url.startsWith("//") &&
     /^(https?:\/\/|\/|#|mailto:)/i.test(url)
   );

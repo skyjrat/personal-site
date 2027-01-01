@@ -932,6 +932,31 @@ test("POST /contact rate-limits after 3 attempts per IP per hour", async () => {
   assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }, "198.51.100.9"))).status, 200);
 });
 
+test("POST /contact rejects oversized bodies with 413 before parsing or recording", async () => {
+  const { env, db, sent } = makeContactEnv();
+  const res = await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x".repeat(9000) }));
+  assert.equal(res.status, 413);
+  assert.equal(sent.length, 0);
+  assert.equal(db.contactAttempts.length, 0);
+});
+
+test("POST /admin/login treats an oversized body as a failed attempt, not a 500", async () => {
+  const { env } = makeEnv();
+  const res = await call(env, "/admin/login", postJson("/admin/login", { password: "x".repeat(5000) }));
+  assert.equal(res.status, 401);
+});
+
+test("anonymous /admin requests do not seed; authenticated visits do", async () => {
+  const { env, db } = makeEnv();
+  assert.equal((await call(env, "/admin/traffic")).status, 302);
+  assert.equal(db.seeded, false);
+  assert.equal(db.projects.size, 0);
+  const cookie = await loginAs(env);
+  assert.equal(db.seeded, false, "login alone must not seed");
+  assert.equal((await call(env, "/admin", { headers: { cookie } })).status, 200);
+  assert.equal(db.seeded, true);
+});
+
 test("POST /contact returns 502 (and still counts the attempt) when sending fails", async () => {
   const { env, db, sent } = makeContactEnv({ failSend: true });
   assert.equal((await call(env, "/contact", contactPost({ name: "Ada", email: "a@b.co", message: "x" }))).status, 502);
@@ -1008,6 +1033,9 @@ test("isSafeUrl, readingMinutes and formatPostDate", () => {
   assert.equal(isSafeUrl("#top"), true);
   assert.equal(isSafeUrl("javascript:alert(1)"), false);
   assert.equal(isSafeUrl("//evil.example"), false);
+  assert.equal(isSafeUrl("/\\evil.example"), false); // backslash = "//" for special schemes
+  assert.equal(isSafeUrl("https:\\evil.example"), false);
+  assert.equal(isSafeUrl("http://example.com/\\path"), false);
   assert.equal(isSafeUrl("mailto:owner@example.com"), true);
   assert.equal(isSafeUrl("HTTPS://EXAMPLE.COM"), true);
   assert.equal(isSafeUrl("posts/x"), false); // bare relative URLs are not allowlisted

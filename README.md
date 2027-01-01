@@ -77,7 +77,11 @@ To change the password — takes effect immediately, no deploy needed:
 ```sh
 # 1. Generate a fresh salt + digest for your new password. Substitute it,
 #    and pick an iteration count within 1000–600000 (the range the Worker
-#    accepts). The example uses 3000.
+#    accepts). The example uses 3000: the Workers Free plan allows only
+#    10 ms of CPU per request, and a high count would blow that budget
+#    (logins would fail with Error 1102), so 3000 is the free-plan
+#    compromise. Once on a paid plan, raise it toward 600000 and
+#    redeploy so the new version picks up the paid CPU default.
 node -e "const c=require('crypto');const s=c.randomBytes(16);const it=3000;console.log('PW_SALT_B64URL=' + s.toString('base64url'));console.log('PW_ITERATIONS=' + it);console.log('PW_DIGEST_B64URL=' + c.pbkdf2Sync(Buffer.from('NEW-PASSWORD'),s,it,32,'sha512').toString('base64url'))"
 
 # 2. Update each secret — paste the matching value at the prompt
